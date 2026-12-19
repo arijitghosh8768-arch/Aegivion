@@ -158,18 +158,25 @@ def list_cloud_accounts(
 
         def serialize_acc(acc):
             acc_id = str(getattr(acc, "id", ""))
+            resolved_account_id = (
+                getattr(acc, "account_id", None)
+                or getattr(acc, "provider_account_id", None)
+                or getattr(acc, "aws_access_key_id", None)
+            )
             return {
                 "id": acc_id,
                 "organization_id": str(getattr(acc, "organization_id", user_org_id)),
                 "provider": str(getattr(acc, "provider", "aws")).lower(),
-                "account_id": getattr(acc, "account_id", str(getattr(acc, "aws_access_key_id", acc_id))),
-                "account_name": getattr(acc, "account_name", getattr(acc, "name", "Cloud Account")),
-                "name": getattr(acc, "name", getattr(acc, "account_name", "Cloud Account")),
-                "default_region": getattr(acc, "default_region", getattr(acc, "aws_region", "us-east-1")),
-                "connection_status": getattr(acc, "connection_status", getattr(acc, "status", "connected")),
-                "status": getattr(acc, "connection_status", getattr(acc, "status", "connected")),
+                "account_id": str(resolved_account_id) if resolved_account_id else None,
+                "provider_account_id": str(resolved_account_id) if resolved_account_id else None,
+                "account_name": getattr(acc, "account_name", None) or getattr(acc, "name", "Cloud Account"),
+                "name": getattr(acc, "name", None) or getattr(acc, "account_name", "Cloud Account"),
+                "default_region": getattr(acc, "default_region", None) or getattr(acc, "aws_region", "us-east-1"),
+                "connection_status": getattr(acc, "connection_status", None) or getattr(acc, "status", "connected"),
+                "status": getattr(acc, "connection_status", None) or getattr(acc, "status", "connected"),
                 "role_arn": getattr(acc, "role_arn", None),
                 "last_sync_at": acc.last_sync_at.isoformat() if getattr(acc, "last_sync_at", None) else None,
+                "last_success_at": acc.last_success_at.isoformat() if getattr(acc, "last_success_at", None) else None,
                 "last_error": getattr(acc, "last_error", None)
             }
 
@@ -207,7 +214,16 @@ def add_cloud_account(
 
     # Count existing cloud accounts for tenant in PostgreSQL
     current_count = db.query(CloudAccount).filter(CloudAccount.organization_id == user_org_id).count()
-    if current_count >= max_allowed:
+    is_same_role_reconnect = bool(
+        account_data.get("role_arn")
+        and db.query(CloudAccount)
+        .filter(
+            CloudAccount.organization_id == user_org_id,
+            CloudAccount.role_arn == account_data.get("role_arn"),
+        )
+        .first()
+    )
+    if current_count >= max_allowed and not is_same_role_reconnect:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=f"Subscription limit reached ({current_count}/{max_allowed} cloud accounts connected). Please upgrade to Pro or Enterprise to add more accounts."
@@ -409,28 +425,75 @@ def add_cloud_account(
         else:
             provider_account_id = account_data.get("provider_account_id", f"acc_{name}")
 
-        # Create the account record
-        insert_payload = {
-            "organization_id": user_org_id,
-            "provider": provider,
-            "provider_account_id": provider_account_id,
-            "name": name,
-            "status": "SYNCING"
-        }
-        if role_arn:
-            insert_payload["role_arn"] = role_arn
-        if external_id:
-            insert_payload["external_id"] = external_id
+        # Idempotency check: reuse existing connected account for same org + provider + provider_account_id
+        existing_v1 = None
+        existing_v2 = None
+        if hasattr(db, "query"):
+            try:
+                from app.models.cloud_account import CloudAccountV2
+                from app.models.cloud import CloudAccount
+                org_uuid_chk = uuid.UUID(str(user_org_id))
+                existing_v1 = (
+                    db.query(CloudAccount)
+                    .filter(
+                        CloudAccount.organization_id == org_uuid_chk,
+                        CloudAccount.provider_account_id == str(provider_account_id),
+                    )
+                    .first()
+                )
+                existing_v2 = (
+                    db.query(CloudAccountV2)
+                    .filter(
+                        CloudAccountV2.organization_id == org_uuid_chk,
+                        CloudAccountV2.provider == provider.lower(),
+                        CloudAccountV2.account_id == str(provider_account_id),
+                    )
+                    .first()
+                )
+            except Exception:
+                existing_v1 = None
+                existing_v2 = None
 
-        insert_res = supabase.table("cloud_accounts").insert(insert_payload).execute()
-        new_account = insert_res.data[0] if (insert_res and hasattr(insert_res, "data") and insert_res.data) else {
-            "id": str(uuid.uuid4()),
-            "organization_id": user_org_id,
-            "provider": provider,
-            "provider_account_id": provider_account_id,
-            "name": name,
-            "status": "SYNCING"
-        }
+        if existing_v1 is not None:
+            existing_v1.name = name
+            existing_v1.role_arn = role_arn
+            existing_v1.external_id = external_id
+            existing_v1.status = "SYNCING"
+            existing_v1.last_error = None
+            new_account = {
+                "id": str(existing_v1.id),
+                "organization_id": user_org_id,
+                "provider": provider,
+                "provider_account_id": provider_account_id,
+                "name": name,
+                "status": "SYNCING",
+                "reused_existing": True,
+            }
+            if hasattr(db, "commit"):
+                db.commit()
+        else:
+            # Create the account record
+            insert_payload = {
+                "organization_id": user_org_id,
+                "provider": provider,
+                "provider_account_id": provider_account_id,
+                "name": name,
+                "status": "SYNCING"
+            }
+            if role_arn:
+                insert_payload["role_arn"] = role_arn
+            if external_id:
+                insert_payload["external_id"] = external_id
+
+            insert_res = supabase.table("cloud_accounts").insert(insert_payload).execute()
+            new_account = insert_res.data[0] if (insert_res and hasattr(insert_res, "data") and insert_res.data) else {
+                "id": str(uuid.uuid4()),
+                "organization_id": user_org_id,
+                "provider": provider,
+                "provider_account_id": provider_account_id,
+                "name": name,
+                "status": "SYNCING"
+            }
 
         # Also persist to PostgreSQL CloudAccountV2 and CloudAccount
         try:
@@ -448,14 +511,16 @@ def add_cloud_account(
                 org_uuid = uuid.uuid4()
 
             if hasattr(db, "add"):
-                if pending_v2 is not None:
-                    pending_v2.account_id = str(provider_account_id)
-                    pending_v2.account_name = name
-                    pending_v2.name = name
-                    pending_v2.default_region = account_data.get("default_region", "us-east-1")
-                    pending_v2.connection_status = "connected"
-                    pending_v2.role_arn = role_arn
-                    pending_v2.external_id = external_id
+                target_v2 = existing_v2 or pending_v2
+                if target_v2 is not None:
+                    target_v2.account_id = str(provider_account_id)
+                    target_v2.account_name = name
+                    target_v2.name = name
+                    target_v2.default_region = account_data.get("default_region", "us-east-1")
+                    target_v2.connection_status = "connected"
+                    target_v2.role_arn = role_arn
+                    target_v2.external_id = external_id
+                    target_v2.last_error = None
                 else:
                     v2_account = CloudAccountV2(
                         id=acc_uuid,
@@ -471,21 +536,28 @@ def add_cloud_account(
                     )
                     db.add(v2_account)
 
-                v1_account = CloudAccount(
-                    id=acc_uuid,
-                    name=name,
-                    provider=provider.upper(),
-                    provider_account_id=str(provider_account_id),
-                    role_arn=role_arn,
-                    external_id=external_id,
-                    status="connected",
-                    organization_id=org_uuid
-                )
-                db.add(v1_account)
+                if existing_v1 is None:
+                    existing_by_id = db.query(CloudAccount).filter(CloudAccount.id == acc_uuid).first() if hasattr(db, "query") else None
+                    if existing_by_id is None:
+                        v1_account = CloudAccount(
+                            id=acc_uuid,
+                            name=name,
+                            provider=provider.upper(),
+                            provider_account_id=str(provider_account_id),
+                            role_arn=role_arn,
+                            external_id=external_id,
+                            status="connected",
+                            organization_id=org_uuid
+                        )
+                        db.add(v1_account)
                 if hasattr(db, "commit"):
                     db.commit()
         except Exception:
-            pass
+            if hasattr(db, "rollback"):
+                try:
+                    db.rollback()
+                except Exception:
+                    pass
 
         # For this milestone vertical slice, we run it synchronously
         if provider == "aws":
@@ -494,13 +566,17 @@ def add_cloud_account(
                 cloud_account_id=new_account["id"],
                 aws_access_key=access_key,
                 aws_secret_key=secret_key,
+                default_region=account_data.get("default_region", "us-east-1"),
                 role_arn=role_arn,
-                external_id=external_id
+                external_id=external_id,
+                db=db if hasattr(db, "query") else None,
             )
             success = sync_worker.run_sync()
             new_account["status"] = "HEALTHY" if success else "FAILED"
+            new_account["assets_discovered"] = getattr(sync_worker, "last_assets_discovered", 0)
             if not success and getattr(sync_worker, "last_error", None):
                 new_account["last_error"] = sync_worker.last_error
+                new_account["last_error_code"] = getattr(sync_worker, "last_error_code", None)
         elif provider == "azure":
             from app.cloud.azure.sync import AzureCloudSync
             sync_worker = AzureCloudSync(
@@ -534,3 +610,81 @@ def add_cloud_account(
         raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/{account_id}/sync", dependencies=[Depends(require_permission("manage_assets"))])
+def sync_cloud_account(
+    account_id: str,
+    current_user: Dict[str, Any] = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Trigger an explicit, synchronous cloud discovery scan for a specific connected account."""
+    import logging
+    sync_logger = logging.getLogger("app.cloud.sync_endpoint")
+    user_org_id = get_current_organization(current_user, db)
+
+    sync_logger.info(
+        "scan_request_received cloud_account_id=%s organization_id=%s",
+        account_id,
+        user_org_id,
+    )
+
+    from app.models.cloud_account import CloudAccountV2
+    from app.models.cloud import CloudAccount
+
+    try:
+        acc_uuid = uuid.UUID(str(account_id))
+        org_uuid = uuid.UUID(str(user_org_id))
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid cloud account ID format.")
+
+    v2 = (
+        db.query(CloudAccountV2)
+        .filter(CloudAccountV2.id == acc_uuid, CloudAccountV2.organization_id == org_uuid)
+        .first()
+    )
+    v1 = (
+        db.query(CloudAccount)
+        .filter(CloudAccount.id == acc_uuid, CloudAccount.organization_id == org_uuid)
+        .first()
+    )
+
+    target = v2 or v1
+    if not target:
+        raise HTTPException(status_code=404, detail="Cloud account not found for this organization.")
+
+    provider = str(getattr(target, "provider", "aws")).lower()
+    if provider != "aws":
+        raise HTTPException(status_code=400, detail=f"On-demand sync for provider '{provider}' is not supported yet.")
+
+    role_arn = getattr(target, "role_arn", None)
+    external_id = getattr(target, "external_id", None)
+    access_key = getattr(v1, "aws_access_key_id", None) if v1 else None
+    secret_key = getattr(v1, "aws_secret_access_key", None) if v1 else None
+    region = getattr(v2, "default_region", None) or getattr(v1, "aws_region", None) or "us-east-1"
+
+    sync_worker = AWSCloudSync(
+        organization_id=str(user_org_id),
+        cloud_account_id=str(acc_uuid),
+        aws_access_key=access_key,
+        aws_secret_key=secret_key,
+        default_region=region,
+        role_arn=role_arn,
+        external_id=external_id,
+        db=db,
+    )
+    success = sync_worker.run_sync()
+
+    if not success:
+        err_msg = sync_worker.last_error or "AWS discovery scan failed."
+        err_code = sync_worker.last_error_code or "AWS_DISCOVERY_ERROR"
+        status_code = 403 if "DENIED" in err_code or "MISMATCH" in err_code else 502
+        raise HTTPException(status_code=status_code, detail=err_msg)
+
+    return {
+        "success": True,
+        "account_id": str(acc_uuid),
+        "status": "HEALTHY",
+        "assets_discovered": sync_worker.last_assets_discovered,
+        "per_service": sync_worker.per_service_counts,
+    }

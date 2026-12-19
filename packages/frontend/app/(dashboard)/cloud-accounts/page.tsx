@@ -52,6 +52,7 @@ export default function CloudAccountsPage() {
   const [accessKey, setAccessKey] = useState("");
   const [secretKey, setSecretKey] = useState("");
   const [connectError, setConnectError] = useState<string | null>(null);
+  const [scanFeedback, setScanFeedback] = useState<{ type: "success" | "error"; message: string } | null>(null);
   const [copiedField, setCopiedField] = useState<string | null>(null);
 
   const queryClient = useQueryClient();
@@ -123,7 +124,12 @@ export default function CloudAccountsPage() {
   const allAssets = assetsData?.assets || [];
   const allFindings = findingsData?.findings || [];
 
-  const accounts: CloudAccount[] = rawAccountsList.map((acc: any) => {
+  type CloudAccountCard = CloudAccount & {
+    lastSuccess: string;
+    lastError?: string | null;
+  };
+
+  const accounts: CloudAccountCard[] = rawAccountsList.map((acc: any) => {
     const providerKey = String(acc.provider || "aws").toLowerCase();
     const accAssets = allAssets.filter(
       (a: any) =>
@@ -139,19 +145,36 @@ export default function CloudAccountsPage() {
       (f: any) => String(f.severity || "").toLowerCase() === "critical" && String(f.status || "").toLowerCase() === "open"
     ).length;
 
+    const rawStatus = String(acc.connection_status || acc.status || "connected").toLowerCase();
+    const mappedStatus: CloudAccount["status"] =
+      rawStatus === "failed" || rawStatus === "error"
+        ? "error"
+        : rawStatus === "degraded"
+        ? "degraded"
+        : "connected";
+
+    const displayAccountId =
+      acc.account_id && acc.account_id !== "None"
+        ? String(acc.account_id)
+        : acc.provider_account_id && acc.provider_account_id !== "None"
+        ? String(acc.provider_account_id)
+        : "Pending";
+
     return {
       id: acc.id || "unknown",
       provider: (acc.provider as ProviderId) || "aws",
       name: acc.account_name || acc.name || "Unknown",
-      accountId: acc.account_id || acc.id || "Unknown",
-      status: (acc.connection_status?.toLowerCase() === "failed" || acc.status?.toLowerCase() === "failed") ? "error" : "connected",
+      accountId: displayAccountId,
+      status: mappedStatus,
       regions: acc.default_region ? 1 : 0,
-      lastScan: acc.last_sync_at || new Date().toISOString(),
+      lastScan: acc.last_sync_at || "",
+      lastSuccess: acc.last_success_at || "",
+      lastError: acc.last_error || null,
       resources: accAssets.length,
       findings: accFindings.length,
       critical: critCount,
-      healthScore: Math.max(0, 100 - critCount * 10 - (accFindings.length - critCount) * 2),
-      coverage: ["EC2", "S3", "IAM"],
+      healthScore: mappedStatus === "error" ? 0 : Math.max(0, 100 - critCount * 10 - (accFindings.length - critCount) * 2),
+      coverage: ["EC2", "S3", "IAM", "VPC", "RDS"],
       plan: "Pro",
     };
   });
@@ -186,10 +209,19 @@ export default function CloudAccountsPage() {
     },
     onMutate: () => {
       setConnectError(null);
+      setScanFeedback(null);
     },
-    onSuccess: () => {
+    onSuccess: (res: any) => {
       invalidateAllCloudQueries(queryClient);
       queryClient.invalidateQueries({ queryKey: ["aws_setup_context"] });
+      if (res?.status === "FAILED") {
+        setConnectError(`Account verified, but AWS discovery failed: ${res?.last_error || "Unknown discovery error."}`);
+        return;
+      }
+      setScanFeedback({
+        type: "success",
+        message: `Connected ${res?.provider_account_id || "cloud account"} — discovered ${res?.assets_discovered ?? 0} resources.`,
+      });
       setConnectOpen(false);
       setConnectStep(0);
       setAccessKey("");
@@ -203,9 +235,26 @@ export default function CloudAccountsPage() {
   });
 
   const scanMutation = useMutation({
-    mutationFn: () => fetchApi("/v1/findings/scan", { method: "POST" }),
-    onSuccess: () => {
+    mutationFn: (id: string) =>
+      fetchApi<{ success: boolean; assets_discovered?: number; status?: string }>(`/v1/cloud-accounts/${id}/sync`, {
+        method: "POST",
+      }),
+    onMutate: () => {
+      setScanFeedback(null);
+    },
+    onSuccess: (res) => {
       invalidateAllCloudQueries(queryClient);
+      setScanFeedback({
+        type: "success",
+        message: `AWS discovery completed — ${res?.assets_discovered ?? 0} resources synced.`,
+      });
+    },
+    onError: (error: Error) => {
+      queryClient.invalidateQueries({ queryKey: ["cloud_accounts"] });
+      setScanFeedback({
+        type: "error",
+        message: `AWS scan failed: ${error.message || "Unable to complete discovery."}`,
+      });
     },
     onSettled: () => {
       setScanning(null);
@@ -213,8 +262,9 @@ export default function CloudAccountsPage() {
   });
 
   const runScan = (id: string) => {
+    if (scanning !== null) return;
     setScanning(id);
-    scanMutation.mutate();
+    scanMutation.mutate(id);
   };
 
   return (
@@ -227,6 +277,33 @@ export default function CloudAccountsPage() {
           <Plus className="h-4 w-4" /> Connect account
         </Button>
       </PageHeader>
+
+      {scanFeedback && (
+        <div
+          role="status"
+          className={cn(
+            "mb-4 flex items-center justify-between rounded-xl border px-4 py-3 text-xs font-medium",
+            scanFeedback.type === "success"
+              ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+              : "border-destructive/40 bg-destructive/10 text-destructive"
+          )}
+        >
+          <span>{scanFeedback.message}</span>
+          <button
+            type="button"
+            onClick={() => setScanFeedback(null)}
+            className="ml-4 text-[11px] underline opacity-80 hover:opacity-100"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {accountsError && (
+        <div className="mb-4 rounded-xl border border-destructive/40 bg-destructive/10 px-4 py-3 text-xs text-destructive">
+          Failed to load cloud accounts from backend.
+        </div>
+      )}
 
       {/* summary strip */}
       <div className="mb-6 grid grid-cols-2 gap-3 lg:grid-cols-4">
@@ -293,13 +370,24 @@ export default function CloudAccountsPage() {
                 {a.coverage.length > 5 && <Badge variant="soft">+{a.coverage.length - 5}</Badge>}
               </div>
 
+              {a.lastError && (
+                <div className="mt-3 rounded-lg border border-destructive/30 bg-destructive/10 px-2.5 py-1.5 text-[11px] text-destructive">
+                  {a.lastError}
+                </div>
+              )}
+
               <div className="mt-4 flex items-center justify-between border-t border-border/70 pt-3">
-                <span className="text-xs text-muted-foreground">
-                  Last scan · <span className="font-medium text-foreground">{formatScan(a.lastScan)}</span>
-                </span>
+                <div className="flex flex-col text-[11px] text-muted-foreground">
+                  <span>
+                    Last success · <span className="font-medium text-foreground">{formatScan(a.lastSuccess)}</span>
+                  </span>
+                  <span>
+                    Last attempt · <span className="font-medium text-foreground">{formatScan(a.lastScan)}</span>
+                  </span>
+                </div>
                 <button
                   onClick={() => runScan(a.id)}
-                  disabled={scanning === a.id}
+                  disabled={scanning !== null}
                   className="flex cursor-pointer items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-semibold text-primary transition hover:bg-primary/10 disabled:opacity-60"
                 >
                   <RefreshCw className={cn("h-3 w-3", scanning === a.id && "animate-spin")} />
@@ -589,7 +677,9 @@ function Code({ children, className }: { children: React.ReactNode; className?: 
 }
 
 function formatScan(iso: string) {
+  if (!iso) return "Never";
   const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "Never";
   const mins = Math.round((Date.now() - d.getTime()) / 60000);
   if (mins < 1) return "just now";
   if (mins < 60) return `${mins}m ago`;
