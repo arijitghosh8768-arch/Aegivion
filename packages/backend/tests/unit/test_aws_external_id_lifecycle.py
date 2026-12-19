@@ -405,7 +405,7 @@ def test_failed_cloud_discovery_reports_permission_denied():
     from app.cloud.aws.sync import AWSCloudSync
 
     mock_session = MagicMock()
-    with patch("app.cloud.aws.sync.get_aws_session", return_value=mock_session), \
+    with patch("app.cloud.aws.client.get_aws_session", return_value=mock_session), \
          patch("app.cloud.aws.sync.supabase.table") as mock_table:
         sync = AWSCloudSync(organization_id="org-1", cloud_account_id="acc-1", role_arn="arn:aws:iam::556501832657:role/R")
         failing_collector = MagicMock()

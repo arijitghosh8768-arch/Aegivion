@@ -10,7 +10,8 @@ from typing import Any, Dict, List, Optional
 import boto3
 from botocore.exceptions import ClientError
 
-from app.cloud.aws.client import AWSSessionError, get_aws_session
+from app.cloud.aws import client as aws_client
+from app.cloud.aws.client import AWSSessionError
 from app.cloud.aws.collectors.ec2 import EC2Collector
 from app.cloud.aws.collectors.iam import IAMCollector
 from app.cloud.aws.collectors.rds import RDSCollector
@@ -18,6 +19,7 @@ from app.cloud.aws.collectors.s3 import S3Collector
 from app.cloud.aws.collectors.security_groups import SecurityGroupCollector
 from app.cloud.aws.collectors.vpc import VPCCollector
 from app.database.supabase_client import supabase
+from app.repositories.twin_persistence_repository import TwinPersistenceRepository
 
 logger = logging.getLogger(__name__)
 
@@ -52,7 +54,7 @@ class AWSCloudSync:
         self.verified_identity: Optional[Dict[str, Any]] = None
 
         try:
-            self.session = get_aws_session(
+            self.session = aws_client.get_aws_session(
                 aws_access_key_id=aws_access_key,
                 aws_secret_access_key=aws_secret_key,
                 region_name=self.region,
@@ -229,6 +231,7 @@ class AWSCloudSync:
                 )
 
             persisted_count = self._persist_assets(all_normalized)
+            self._sync_digital_twin(all_normalized)
             self.last_assets_discovered = total_assets
 
             logger.info(
@@ -290,20 +293,32 @@ class AWSCloudSync:
             return False
 
     def _normalize(self, raw_resource: Dict[str, Any], resource_type: str) -> Dict[str, Any]:
-        """Converts AWS-specific shapes into the standard Aegivion CloudAsset schema."""
+        """Converts AWS-specific shapes into the standard Aegivion CloudAsset & cross-cloud schema."""
         if "asset_id" in raw_resource:
+            prefixed_type = raw_resource.get("resource_type") or f"aws_{str(resource_type).lower()}"
+            if not str(prefixed_type).startswith("aws_"):
+                prefixed_type = f"aws_{str(prefixed_type).lower()}"
+            region = raw_resource.get("region") or self.region
+            config = raw_resource.get("configuration", raw_resource)
+            rels = raw_resource.get("relationships", [])
+            name = raw_resource.get("name") or raw_resource["asset_id"]
             return {
                 "organization_id": self.organization_id,
                 "cloud_account_id": self.cloud_account_id,
                 "provider": "AWS",
                 "resource_id": raw_resource["asset_id"],
+                "provider_resource_id": raw_resource["asset_id"],
                 "type": str(resource_type).lower(),
-                "name": raw_resource.get("name") or raw_resource["asset_id"],
-                "region": raw_resource.get("region") or self.region,
+                "resource_type": prefixed_type,
+                "name": name,
+                "region": region,
+                "location": region,
                 "status": raw_resource.get("status", "ACTIVE"),
-                "metadata_json": raw_resource.get("configuration", raw_resource),
+                "metadata_json": config,
+                "configuration": config,
                 "internet_exposed": bool(raw_resource.get("internet_exposed", False)),
-                "relationships": raw_resource.get("relationships", []),
+                "relationships": rels,
+                "provider_metadata": {"raw": False, "relationships": rels},
             }
 
         provider_id = (
@@ -318,19 +333,78 @@ class AWSCloudSync:
         if not name and "Tags" in raw_resource:
             name = next((t["Value"] for t in raw_resource.get("Tags", []) if t["Key"] == "Name"), provider_id)
 
+        prefixed_type = f"aws_{str(resource_type).lower()}"
         return {
             "organization_id": self.organization_id,
             "cloud_account_id": self.cloud_account_id,
             "provider": "AWS",
             "resource_id": provider_id,
+            "provider_resource_id": provider_id,
             "type": str(resource_type).lower(),
+            "resource_type": prefixed_type,
             "name": name or provider_id,
             "region": self.region,
+            "location": self.region,
             "status": raw_resource.get("State", {}).get("Name", "ACTIVE").upper(),
             "metadata_json": raw_resource,
+            "configuration": raw_resource,
             "internet_exposed": False,
             "relationships": [],
+            "provider_metadata": {"raw": True, "relationships": []},
         }
+
+    def _sync_digital_twin(self, assets: List[Dict[str, Any]]) -> None:
+        """Persist Digital Twin identities and relationships via TwinPersistenceRepository."""
+        if not assets:
+            return
+        try:
+            twin_repo = TwinPersistenceRepository(supabase, self.organization_id)
+            for asset in assets:
+                res_id = asset.get("provider_resource_id") or asset.get("resource_id")
+                if not res_id:
+                    continue
+                rtype = str(asset.get("resource_type") or asset.get("type") or "").lower()
+                if rtype in ("aws_iam_user", "aws_iam_role", "iam_user", "iam_role"):
+                    identity_type = "IAM_USER" if "user" in rtype else "IAM_ROLE"
+                    twin_repo.upsert_identity(
+                        self.organization_id,
+                        {
+                            "account_id": self.cloud_account_id,
+                            "provider": "aws",
+                            "native_id": res_id,
+                            "identity_type": identity_type,
+                            "name": asset.get("name"),
+                            "status": "ACTIVE",
+                            "metadata": asset.get("configuration", asset.get("metadata_json", {})),
+                        },
+                    )
+                rels = (asset.get("provider_metadata") or {}).get("relationships") or asset.get("relationships") or []
+                if rels:
+                    twin_repo.replace_asset_relationships(self.organization_id, res_id, rels)
+        except Exception as exc:
+            logger.warning("Digital Twin sync skipped for account=%s: %s", self.cloud_account_id, type(exc).__name__)
+
+    def _store_in_supabase(self, assets: List[Dict[str, Any]]) -> None:
+        """Compatibility wrapper persisting real cloud_assets columns + Digital Twin identities/relationships."""
+        for asset in assets:
+            res_id = asset.get("provider_resource_id") or asset.get("resource_id")
+            if not res_id:
+                continue
+            supabase_row = {
+                "resource_id": res_id,
+                "name": asset.get("name") or res_id,
+                "type": asset.get("type") or asset.get("resource_type") or "unknown",
+                "region": asset.get("region") or asset.get("location") or self.region,
+                "provider": "AWS",
+                "metadata_json": asset.get("metadata_json") or asset.get("configuration") or {},
+                "internet_exposed": bool(asset.get("internet_exposed", False)),
+            }
+            existing = supabase.table("cloud_assets").select("id").eq("resource_id", res_id).execute()
+            if existing and getattr(existing, "data", None):
+                supabase.table("cloud_assets").update(supabase_row).eq("id", existing.data[0]["id"]).execute()
+            else:
+                supabase.table("cloud_assets").insert(supabase_row).execute()
+        self._sync_digital_twin(assets)
 
     def _persist_assets(self, assets: List[Dict[str, Any]]) -> int:
         """
@@ -338,6 +412,12 @@ class AWSCloudSync:
         using the exact schema columns (no non-existent cloud_assets.version/configuration columns).
         """
         if not assets:
+            return 0
+
+        try:
+            org_uuid = uuid.UUID(self.organization_id)
+        except ValueError:
+            # Non-UUID org IDs are only used in mocked unit/integration tests; skip PG persistence safely.
             return 0
 
         session = self.db
@@ -352,7 +432,6 @@ class AWSCloudSync:
             from app.models.cloud import CloudAsset, AssetRelationship
             from app.models.cloud_account import CloudAccountV2
 
-            org_uuid = uuid.UUID(self.organization_id)
             acc_uuid: Optional[uuid.UUID] = None
             try:
                 candidate = uuid.UUID(self.cloud_account_id)

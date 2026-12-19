@@ -106,7 +106,7 @@ def test_successful_scan_persists_assets_and_updates_last_success(scan_org_clien
     sample_ec2 = [{"asset_id": "arn:aws:ec2:us-east-1:556501832657:instance/i-001", "name": "web-1", "region": "us-east-1"}]
     sample_s3 = [{"asset_id": "arn:aws:s3:::aegivion-test-bucket", "name": "aegivion-test-bucket", "region": "us-east-1", "internet_exposed": True}]
 
-    with patch("app.cloud.aws.sync.get_aws_session", return_value=mock_session), \
+    with patch("app.cloud.aws.client.get_aws_session", return_value=mock_session), \
          patch("app.cloud.aws.sync.supabase.table") as mock_table, \
          patch("app.cloud.aws.sync.EC2Collector.collect", return_value=sample_ec2), \
          patch("app.cloud.aws.sync.S3Collector.collect", return_value=sample_s3), \
@@ -135,7 +135,7 @@ def test_sync_fails_on_assume_role_error(scan_org_client):
     client = scan_org_client["client"]
     acc_id = scan_org_client["acc_id"]
 
-    with patch("app.cloud.aws.sync.get_aws_session", side_effect=AWSSessionError("TRUST_POLICY_MISMATCH", "Trust policy rejected", 403)), \
+    with patch("app.cloud.aws.client.get_aws_session", side_effect=AWSSessionError("TRUST_POLICY_MISMATCH", "Trust policy rejected", 403)), \
          patch("app.cloud.aws.sync.supabase.table") as mock_table:
         mock_table.return_value.update.return_value.eq.return_value.execute.return_value = MagicMock()
         res = client.post(f"/api/v1/cloud-accounts/{acc_id}/sync")
@@ -153,7 +153,7 @@ def test_sync_fails_on_discovery_permission_denied(scan_org_client):
     mock_session = MagicMock()
     mock_session.client.return_value = mock_sts
 
-    with patch("app.cloud.aws.sync.get_aws_session", return_value=mock_session), \
+    with patch("app.cloud.aws.client.get_aws_session", return_value=mock_session), \
          patch("app.cloud.aws.sync.supabase.table") as mock_table, \
          patch("app.cloud.aws.sync.EC2Collector.collect", side_effect=ClientError({"Error": {"Code": "AccessDenied", "Message": "Denied"}}, "DescribeInstances")):
         mock_table.return_value.update.return_value.eq.return_value.execute.return_value = MagicMock()
@@ -173,7 +173,7 @@ def test_sync_fails_on_unexpected_discovery_and_db_persistence_error(scan_org_cl
     mock_session.client.return_value = mock_sts
 
     # 1. Unexpected discovery error
-    with patch("app.cloud.aws.sync.get_aws_session", return_value=mock_session), \
+    with patch("app.cloud.aws.client.get_aws_session", return_value=mock_session), \
          patch("app.cloud.aws.sync.supabase.table") as mock_table, \
          patch("app.cloud.aws.sync.EC2Collector.collect", side_effect=RuntimeError("Collector crash")):
         mock_table.return_value.update.return_value.eq.return_value.execute.return_value = MagicMock()
@@ -181,7 +181,7 @@ def test_sync_fails_on_unexpected_discovery_and_db_persistence_error(scan_org_cl
     assert res.status_code == 502
 
     # 2. DB persistence error
-    with patch("app.cloud.aws.sync.get_aws_session", return_value=mock_session), \
+    with patch("app.cloud.aws.client.get_aws_session", return_value=mock_session), \
          patch("app.cloud.aws.sync.supabase.table") as mock_table, \
          patch("app.cloud.aws.sync.EC2Collector.collect", return_value=[{"asset_id": "i-1"}]), \
          patch("app.cloud.aws.sync.S3Collector.collect", return_value=[]), \
