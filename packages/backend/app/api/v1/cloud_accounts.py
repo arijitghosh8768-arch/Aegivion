@@ -475,6 +475,7 @@ def add_cloud_account(
                     id=acc_uuid,
                     name=name,
                     provider=provider.upper(),
+                    provider_account_id=str(provider_account_id),
                     role_arn=role_arn,
                     external_id=external_id,
                     status="connected",

@@ -96,3 +96,14 @@ def test_add_cloud_account_with_iam_role(auth_client):
         assert data["provider_account_id"] == "123456789012"
         assert data["status"] == "HEALTHY"
 
+        # Verify CloudAccount SQLAlchemy model also persists provider_account_id
+        from app.models.cloud import CloudAccount
+        db = auth_client["db"]
+        db.expire_all()
+        saved_acc = db.query(CloudAccount).filter(
+            CloudAccount.organization_id == uuid.UUID(auth_client["org_id"]),
+            CloudAccount.provider_account_id == "123456789012",
+        ).first()
+        assert saved_acc is not None
+        assert saved_acc.provider_account_id == "123456789012"
+

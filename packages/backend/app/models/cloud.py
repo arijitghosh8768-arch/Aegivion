@@ -27,6 +27,7 @@ class CloudAccount(BaseModel):
 
     name = Column(String(200), nullable=False)
     provider = Column(String(50), nullable=False, default="AWS")
+    provider_account_id = Column(String(100), nullable=True, index=True)
     aws_access_key_id = Column(String(100), nullable=True)
     aws_secret_access_key = Column(EncryptedString(500), nullable=True)
     aws_region = Column(String(50), nullable=True, default="ap-south-1")
@@ -34,12 +35,16 @@ class CloudAccount(BaseModel):
     external_id = Column(EncryptedString(500), nullable=True)
     status = Column(String(50), default="connected")
     last_scan_at = Column(DateTime(timezone=True), nullable=True)
+    last_sync_at = Column(DateTime(timezone=True), nullable=True)
+    last_success_at = Column(DateTime(timezone=True), nullable=True)
+    last_error = Column(String, nullable=True)
     organization_id = Column(UUID(as_uuid=True), ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False)
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
         self.name = kwargs.get("name")
         self.provider = kwargs.get("provider") or CloudProvider.AWS.value
+        self.provider_account_id = kwargs.get("provider_account_id")
         self.aws_access_key_id = kwargs.get("aws_access_key_id")
         self.aws_secret_access_key = kwargs.get("aws_secret_access_key")
         self.aws_region = kwargs.get("aws_region") or "ap-south-1"
@@ -47,6 +52,9 @@ class CloudAccount(BaseModel):
         self.external_id = kwargs.get("external_id")
         self.status = kwargs.get("status") or CloudAccountStatus.CONNECTED.value
         self.last_scan_at = kwargs.get("last_scan_at")
+        self.last_sync_at = kwargs.get("last_sync_at")
+        self.last_success_at = kwargs.get("last_success_at")
+        self.last_error = kwargs.get("last_error")
         self.organization_id = kwargs.get("organization_id")
 
 class CloudAsset(BaseModel):
