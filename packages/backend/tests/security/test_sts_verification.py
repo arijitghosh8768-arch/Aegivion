@@ -112,7 +112,7 @@ def test_forged_account_id_rejected(mock_boto3, mock_supabase):
     app.dependency_overrides.clear()
 
 
-@patch('app.api.v1.cloud_accounts.boto3.Session')
+@patch('app.cloud.aws.client.boto3.Session')
 def test_invalid_credentials_rejected_safely(mock_boto3):
     app.dependency_overrides[get_current_user] = mock_get_current_user_org_a
     app.dependency_overrides[get_db] = mock_get_db
@@ -132,9 +132,9 @@ def test_invalid_credentials_rejected_safely(mock_boto3):
         "aws_secret_key": "INVALID"
     })
 
-    assert response.status_code == 401
-    assert response.json()["detail"] == "Invalid AWS credentials or access denied."
-    # Error string doesn't leak aws exception details
+    assert response.status_code == 400
+    assert "InvalidClientTokenId" in response.json()["detail"]
+    assert "INVALID" not in response.json()["detail"]
     
     app.dependency_overrides.clear()
 

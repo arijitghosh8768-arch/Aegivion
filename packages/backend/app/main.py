@@ -43,6 +43,14 @@ import asyncio
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # Safe startup diagnostic (boolean presence only — never log secret values)
+    logging.getLogger("app.startup").info(
+        "AWS/Crypto config check: aws_access_key_configured=%s aws_secret_key_configured=%s aws_region=%s encryption_key_configured=%s",
+        bool(os.getenv("AWS_ACCESS_KEY_ID")),
+        bool(os.getenv("AWS_SECRET_ACCESS_KEY")),
+        os.getenv("AWS_REGION", "ap-south-1"),
+        bool(os.getenv("ENCRYPTION_KEY")),
+    )
     # Startup: Start the automation worker
     from app.workers.automation_worker import automation_worker_loop
     worker_task = asyncio.create_task(automation_worker_loop())

@@ -1,6 +1,9 @@
 from fastapi import APIRouter, Depends, HTTPException, Body, status
 from sqlalchemy.orm import Session
-from typing import Dict, Any, List
+from typing import Dict, Any, List, Optional
+import re
+import secrets
+import uuid
 import boto3
 from botocore.exceptions import ClientError
 from app.database import get_db
@@ -9,9 +12,124 @@ from app.core.tenant import get_current_organization
 from app.repositories import CloudAccountRepository
 from app.database.supabase_client import supabase
 from app.cloud.aws.sync import AWSCloudSync
+from app.cloud.aws import client as aws_client
+from app.cloud.aws.client import AWSSessionError, get_base_aws_identity
 from app.api.deps import require_permission
 
 router = APIRouter()
+
+
+AWS_EXTERNAL_ID_REGEX = re.compile(r"^[\w+=,.@:/-]{8,1224}$")
+
+
+def _validate_external_id_format(external_id: Optional[str]) -> Optional[str]:
+    if external_id is None:
+        return None
+    cleaned = str(external_id).strip()
+    if not cleaned:
+        return None
+    if not AWS_EXTERNAL_ID_REGEX.match(cleaned):
+        raise HTTPException(
+            status_code=400,
+            detail="Malformed External ID. Must be 8-1224 characters using AWS STS-safe characters [a-zA-Z0-9_+=,.@:/-].",
+        )
+    return cleaned
+
+
+def _get_or_create_pending_aws_external_id(db: Session, user_org_id: Any, *, rotate: bool = False) -> str:
+    """
+    Fetch or atomically create a stable, cryptographically random External ID
+    for an organization's pending AWS connection setup.
+    Only rotates when rotate=True is explicitly requested.
+    """
+    from app.models.cloud_account import CloudAccountV2
+    from app.models.organization import Organization
+
+    org_uuid = uuid.UUID(str(user_org_id))
+
+    if hasattr(db, "query"):
+        try:
+            db.query(Organization).filter(Organization.id == org_uuid).with_for_update().first()
+        except Exception:
+            pass
+
+        pending = (
+            db.query(CloudAccountV2)
+            .filter(
+                CloudAccountV2.organization_id == org_uuid,
+                CloudAccountV2.provider == "aws",
+                CloudAccountV2.connection_status == "pending",
+            )
+            .first()
+        )
+        if pending and pending.external_id and not rotate:
+            return pending.external_id
+
+        generated_id = f"aegivion-{secrets.token_urlsafe(18)}"
+        if pending:
+            pending.external_id = generated_id
+        else:
+            pending = CloudAccountV2(
+                id=uuid.uuid4(),
+                organization_id=org_uuid,
+                provider="aws",
+                account_id=f"pending-{org_uuid}",
+                account_name="Pending AWS Connection",
+                default_region="us-east-1",
+                connection_status="pending",
+                external_id=generated_id,
+            )
+            db.add(pending)
+
+        if hasattr(db, "commit"):
+            db.commit()
+        return generated_id
+
+    return f"aegivion-{secrets.token_urlsafe(18)}"
+
+
+@router.get("/aws/setup", dependencies=[Depends(require_permission("manage_assets"))])
+def get_aws_connection_setup(
+    current_user: Dict[str, Any] = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """
+    Return the organization's stable External ID for cross-account IAM Role setup
+    along with the backend's verified AWS caller identity (ARN/account ID).
+    """
+    user_org_id = get_current_organization(current_user, db)
+    external_id = _get_or_create_pending_aws_external_id(db, user_org_id, rotate=False)
+    base_identity = get_base_aws_identity()
+
+    return {
+        "success": True,
+        "external_id": external_id,
+        "organization_id": str(user_org_id),
+        "aws_credentials_configured": base_identity.get("configured", False),
+        "backend_caller_arn": base_identity.get("arn"),
+        "backend_account_id": base_identity.get("account_id"),
+        "backend_identity_error": base_identity.get("error_message"),
+    }
+
+
+@router.post("/aws/setup/rotate", dependencies=[Depends(require_permission("manage_assets"))])
+def rotate_aws_external_id(
+    current_user: Dict[str, Any] = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """
+    Explicitly rotate the organization's pending External ID.
+    Callers must update their AWS IAM Role trust policy sts:ExternalId condition to match.
+    """
+    user_org_id = get_current_organization(current_user, db)
+    external_id = _get_or_create_pending_aws_external_id(db, user_org_id, rotate=True)
+    return {
+        "success": True,
+        "external_id": external_id,
+        "rotated": True,
+        "message": "External ID rotated. Update your AWS IAM Role trust policy sts:ExternalId condition before verifying.",
+    }
+
 
 @router.get("")
 def list_cloud_accounts(
@@ -23,10 +141,16 @@ def list_cloud_accounts(
     try:
         from app.models.cloud_account import CloudAccountV2
         from app.models.cloud import CloudAccount
-        import uuid
 
         org_uuid = uuid.UUID(str(user_org_id))
-        v2_accounts = db.query(CloudAccountV2).filter(CloudAccountV2.organization_id == org_uuid).all()
+        v2_accounts = (
+            db.query(CloudAccountV2)
+            .filter(
+                CloudAccountV2.organization_id == org_uuid,
+                CloudAccountV2.connection_status != "pending",
+            )
+            .all()
+        )
         v1_accounts = db.query(CloudAccount).filter(CloudAccount.organization_id == org_uuid).all()
 
         seen_ids = set()
@@ -104,18 +228,45 @@ def add_cloud_account(
             raise HTTPException(status_code=400, detail="AWS credentials required: either Role ARN (with optional External ID) or Access/Secret keys.")
 
     try:
+        pending_v2 = None
         if provider == "aws":
             try:
-                from app.cloud.aws.client import get_aws_session
-                session = get_aws_session(
+                if role_arn:
+                    external_id = _validate_external_id_format(external_id)
+                if role_arn and hasattr(db, "query"):
+                    from app.models.cloud_account import CloudAccountV2
+                    try:
+                        org_uuid = uuid.UUID(str(user_org_id))
+                        pending_v2 = (
+                            db.query(CloudAccountV2)
+                            .filter(
+                                CloudAccountV2.organization_id == org_uuid,
+                                CloudAccountV2.provider == "aws",
+                                CloudAccountV2.connection_status == "pending",
+                            )
+                            .first()
+                        )
+                    except Exception:
+                        pending_v2 = None
+
+                    if pending_v2 and pending_v2.external_id:
+                        if external_id and str(external_id).strip() != pending_v2.external_id:
+                            raise HTTPException(
+                                status_code=400,
+                                detail="External ID mismatch with this organization's active setup External ID. Please use the External ID displayed in the setup modal.",
+                            )
+                        external_id = pending_v2.external_id
+
+                session = aws_client.get_aws_session(
                     aws_access_key_id=access_key,
                     aws_secret_access_key=secret_key,
-                    region_name="us-east-1",
+                    region_name=account_data.get("default_region", "us-east-1"),
                     role_arn=role_arn,
-                    external_id=external_id
+                    external_id=external_id,
+                    raise_on_error=True,
                 )
                 if not session:
-                    raise HTTPException(status_code=401, detail="Invalid AWS credentials or access denied.")
+                    raise HTTPException(status_code=400, detail="Invalid AWS credentials or access denied.")
 
                 sts = session.client("sts")
                 caller_identity = sts.get_caller_identity()
@@ -131,12 +282,14 @@ def add_cloud_account(
 
                 provider_account_id = verified_account_id
 
-            except ClientError as e:
-                raise HTTPException(status_code=401, detail="Invalid AWS credentials or access denied.")
+            except AWSSessionError as aws_err:
+                raise HTTPException(status_code=aws_err.http_status, detail=aws_err.message)
+            except ClientError:
+                raise HTTPException(status_code=400, detail="AWS STS verification failed. Please check your IAM role and credentials.")
             except HTTPException:
                 raise
-            except Exception as e:
-                raise HTTPException(status_code=500, detail=f"Failed to verify AWS identity: {str(e)}")
+            except Exception:
+                raise HTTPException(status_code=500, detail="Failed to verify AWS identity.")
         elif provider == "azure":
             tenant_id = account_data.get("tenant_id")
             client_id = account_data.get("client_id")
@@ -283,7 +436,6 @@ def add_cloud_account(
         try:
             from app.models.cloud_account import CloudAccountV2
             from app.models.cloud import CloudAccount
-            import uuid
 
             acc_id_str = str(new_account.get("id"))
             try:
@@ -296,19 +448,28 @@ def add_cloud_account(
                 org_uuid = uuid.uuid4()
 
             if hasattr(db, "add"):
-                v2_account = CloudAccountV2(
-                    id=acc_uuid,
-                    organization_id=org_uuid,
-                    provider=provider.lower(),
-                    account_id=str(provider_account_id),
-                    account_name=name,
-                    name=name,
-                    default_region=account_data.get("default_region", "us-east-1"),
-                    connection_status="connected",
-                    role_arn=role_arn,
-                    external_id=external_id
-                )
-                db.add(v2_account)
+                if pending_v2 is not None:
+                    pending_v2.account_id = str(provider_account_id)
+                    pending_v2.account_name = name
+                    pending_v2.name = name
+                    pending_v2.default_region = account_data.get("default_region", "us-east-1")
+                    pending_v2.connection_status = "connected"
+                    pending_v2.role_arn = role_arn
+                    pending_v2.external_id = external_id
+                else:
+                    v2_account = CloudAccountV2(
+                        id=acc_uuid,
+                        organization_id=org_uuid,
+                        provider=provider.lower(),
+                        account_id=str(provider_account_id),
+                        account_name=name,
+                        name=name,
+                        default_region=account_data.get("default_region", "us-east-1"),
+                        connection_status="connected",
+                        role_arn=role_arn,
+                        external_id=external_id
+                    )
+                    db.add(v2_account)
 
                 v1_account = CloudAccount(
                     id=acc_uuid,
@@ -337,6 +498,8 @@ def add_cloud_account(
             )
             success = sync_worker.run_sync()
             new_account["status"] = "HEALTHY" if success else "FAILED"
+            if not success and getattr(sync_worker, "last_error", None):
+                new_account["last_error"] = sync_worker.last_error
         elif provider == "azure":
             from app.cloud.azure.sync import AzureCloudSync
             sync_worker = AzureCloudSync(
@@ -349,6 +512,8 @@ def add_cloud_account(
             )
             success = sync_worker.run_sync()
             new_account["status"] = "HEALTHY" if success else "FAILED"
+            if not success and getattr(sync_worker, "last_error", None):
+                new_account["last_error"] = sync_worker.last_error
         elif provider == "gcp":
             from app.cloud.gcp.sync import GCPCloudSync
             sync_worker = GCPCloudSync(
@@ -359,6 +524,8 @@ def add_cloud_account(
             )
             success = sync_worker.run_sync()
             new_account["status"] = "HEALTHY" if success else "FAILED"
+            if not success and getattr(sync_worker, "last_error", None):
+                new_account["last_error"] = sync_worker.last_error
 
         return new_account
 

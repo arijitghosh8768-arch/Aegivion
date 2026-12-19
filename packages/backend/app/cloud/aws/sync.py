@@ -41,6 +41,7 @@ class AWSCloudSync:
         self.region = default_region
         self.role_arn = role_arn
         self.external_id = external_id
+        self.last_error = None
 
         from app.cloud.aws.client import get_aws_session
         # Create Boto3 Session using get_aws_session helper (supports both static keys and IAM AssumeRole)
@@ -102,10 +103,21 @@ class AWSCloudSync:
             return True
 
         except Exception as e:
-            logger.error(f"AWS sync failed: {str(e)}")
+            from botocore.exceptions import ClientError
+            err_msg = str(e)
+            if isinstance(e, ClientError):
+                code = e.response.get("Error", {}).get("Code", "")
+                if code in ("AccessDenied", "AccessDeniedException", "UnauthorizedOperation"):
+                    err_msg = "Discovery permission denied (DISCOVERY_PERMISSION_DENIED). Ensure the IAM role has read-only permissions for EC2, S3, IAM, VPC, Security Groups, and RDS."
+                else:
+                    err_msg = f"AWS discovery failed ({code or 'ClientError'})."
+            elif "AccessDenied" in err_msg or "UnauthorizedOperation" in err_msg:
+                err_msg = "Discovery permission denied (DISCOVERY_PERMISSION_DENIED). Ensure the IAM role has read-only permissions for EC2, S3, IAM, VPC, Security Groups, and RDS."
+            self.last_error = err_msg
+            logger.error(f"AWS sync failed: {err_msg}")
             supabase.table("cloud_accounts").update({
                 "status": "FAILED",
-                "last_error": str(e)
+                "last_error": err_msg
             }).eq("id", self.cloud_account_id).execute()
             return False
 

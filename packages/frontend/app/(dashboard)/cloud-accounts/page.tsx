@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { motion } from "framer-motion";
-import { Plus, RefreshCw, ArrowRight, CheckCircle2, Loader2 } from "lucide-react";
+import { Plus, RefreshCw, ArrowRight, CheckCircle2, Loader2, Copy, Check } from "lucide-react";
 import { PageHeader } from "@/components/shared/page-header";
 import { ProviderMark } from "@/components/shared/provider-mark";
 import { StatusPill } from "@/components/shared/severity";
@@ -48,11 +48,55 @@ export default function CloudAccountsPage() {
   const [selectedProvider, setSelectedProvider] = useState<ProviderId>("aws");
   const [awsAuthMode, setAwsAuthMode] = useState<"role" | "keys">("role");
   const [roleArn, setRoleArn] = useState("");
-  const [externalId, setExternalId] = useState(`aegivion-${Math.random().toString(36).substring(2, 9)}`);
   const [accessKey, setAccessKey] = useState("");
   const [secretKey, setSecretKey] = useState("");
+  const [connectError, setConnectError] = useState<string | null>(null);
+  const [copiedField, setCopiedField] = useState<string | null>(null);
 
   const queryClient = useQueryClient();
+
+  const handleCopy = (text: string, field: string) => {
+    if (!text) return;
+    navigator.clipboard?.writeText(text);
+    setCopiedField(field);
+    setTimeout(() => setCopiedField((curr) => (curr === field ? null : curr)), 2000);
+  };
+
+  const rotateExternalIdMutation = useMutation({
+    mutationFn: () =>
+      fetchApi<{ success: boolean; external_id: string }>("/v1/cloud-accounts/aws/setup/rotate", {
+        method: "POST",
+      }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["aws_setup_context"] });
+      setConnectError(null);
+    },
+    onError: (error: Error) => {
+      setConnectError(error.message || "Failed to rotate External ID.");
+    },
+  });
+
+  const {
+    data: awsSetupData,
+    isLoading: awsSetupLoading,
+    error: awsSetupError,
+  } = useQuery<{
+    success: boolean;
+    external_id: string;
+    organization_id: string;
+    aws_credentials_configured: boolean;
+    backend_caller_arn?: string | null;
+    backend_account_id?: string | null;
+    backend_identity_error?: string | null;
+  }>({
+    queryKey: ["aws_setup_context"],
+    queryFn: () => fetchApi("/v1/cloud-accounts/aws/setup"),
+    enabled: connectOpen && selectedProvider === "aws",
+    staleTime: 60_000,
+    retry: 1,
+  });
+
+  const externalId = awsSetupData?.external_id || "";
 
   const { data: accountsData, isLoading } = useQuery<{ success: boolean; data: Record<string, unknown>[] }>({
     queryKey: ["cloud_accounts"],
@@ -109,16 +153,21 @@ export default function CloudAccountsPage() {
         body: JSON.stringify(payload),
       });
     },
+    onMutate: () => {
+      setConnectError(null);
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["cloud_accounts"] });
+      queryClient.invalidateQueries({ queryKey: ["aws_setup_context"] });
       setConnectOpen(false);
       setConnectStep(0);
       setAccessKey("");
       setSecretKey("");
       setRoleArn("");
+      setConnectError(null);
     },
     onError: (error: Error) => {
-      alert("Error: " + error.message);
+      setConnectError(error.message || "Failed to verify and connect cloud account.");
     }
   });
 
@@ -304,16 +353,75 @@ export default function CloudAccountsPage() {
                       </div>
 
                       <div className="grid gap-1.5">
-                        <Label htmlFor="externalId">External ID (Anti-Confused-Deputy)</Label>
-                        <Input
-                          id="externalId"
-                          value={externalId}
-                          readOnly
-                          className="bg-muted font-mono text-xs"
-                        />
+                        <div className="flex items-center justify-between">
+                          <Label htmlFor="externalId">External ID (Anti-Confused-Deputy)</Label>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            className="h-6 px-2 text-[11px]"
+                            onClick={() => rotateExternalIdMutation.mutate()}
+                            disabled={awsSetupLoading || rotateExternalIdMutation.isPending}
+                            title="Rotate External ID (requires updating your AWS trust policy)"
+                          >
+                            <RefreshCw className={cn("mr-1 h-3 w-3", rotateExternalIdMutation.isPending && "animate-spin")} />
+                            Rotate
+                          </Button>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <Input
+                            id="externalId"
+                            value={awsSetupLoading ? "Loading persistent External ID..." : externalId}
+                            readOnly
+                            className="bg-muted font-mono text-xs"
+                          />
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={() => handleCopy(externalId, "externalId")}
+                            disabled={!externalId || awsSetupLoading}
+                            aria-label="Copy External ID"
+                          >
+                            {copiedField === "externalId" ? (
+                              <Check className="h-3.5 w-3.5 text-emerald-500" />
+                            ) : (
+                              <Copy className="h-3.5 w-3.5" />
+                            )}
+                          </Button>
+                        </div>
                         <p className="text-[11px] text-muted-foreground">
-                          Use this unique External ID in your IAM role trust policy condition.
+                          Your AWS IAM role trust policy <Code className="text-[10px]">sts:ExternalId</Code> condition must contain this exact External ID.
                         </p>
+                        {awsSetupError && (
+                          <p className="text-[11px] text-destructive">
+                            Unable to load External ID from backend: {(awsSetupError as Error).message}
+                          </p>
+                        )}
+                        {awsSetupData && awsSetupData.aws_credentials_configured && awsSetupData.backend_caller_arn && (
+                          <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                            <span>
+                              Trusted Principal ARN: <Code className="text-[10px]">{awsSetupData.backend_caller_arn}</Code>
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleCopy(awsSetupData.backend_caller_arn || "", "callerArn")}
+                              className="inline-flex items-center text-muted-foreground hover:text-foreground"
+                              aria-label="Copy Principal ARN"
+                            >
+                              {copiedField === "callerArn" ? (
+                                <Check className="h-3 w-3 text-emerald-500" />
+                              ) : (
+                                <Copy className="h-3 w-3" />
+                              )}
+                            </button>
+                          </div>
+                        )}
+                        {awsSetupData && !awsSetupData.aws_credentials_configured && (
+                          <p className="text-[11px] text-amber-600 dark:text-amber-400">
+                            Server AWS credentials are not configured on the backend. Cross-account AssumeRole requires AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY on the server, or use Access Keys mode.
+                          </p>
+                        )}
                       </div>
                     </div>
                   ) : (
@@ -346,7 +454,7 @@ export default function CloudAccountsPage() {
                     Run the Aegivion read-only role template in your provider console.
                   </StepRow>
                   <StepRow n={2} title="Paste the external ID" active>
-                    Copy the external ID <Code className="mx-1">aegivion-7f3a-2026</Code> into the template parameter to
+                    Copy the external ID <Code className="mx-1">{externalId || "..."}</Code> into the template parameter to
                     prevent confused-deputy attacks.
                   </StepRow>
                   <StepRow n={3} title="Verify connection" />
@@ -359,6 +467,12 @@ export default function CloudAccountsPage() {
             </div>
           )}
 
+          {connectError && (
+            <div className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+              {connectError}
+            </div>
+          )}
+
           <DialogFooter>
             {connectStep === 1 && (
               <Button variant="ghost" onClick={() => setConnectStep(0)} disabled={connectMutation.isPending}>
@@ -366,7 +480,14 @@ export default function CloudAccountsPage() {
               </Button>
             )}
             {connectStep === 1 && (
-              <Button variant="gradient" onClick={() => connectMutation.mutate()} disabled={connectMutation.isPending}>
+              <Button
+                variant="gradient"
+                onClick={() => connectMutation.mutate()}
+                disabled={
+                  connectMutation.isPending ||
+                  (selectedProvider === "aws" && awsAuthMode === "role" && (awsSetupLoading || !externalId))
+                }
+              >
                 {connectMutation.isPending ? (
                   <>
                     <Loader2 className="h-4 w-4 animate-spin" /> Verifying…
