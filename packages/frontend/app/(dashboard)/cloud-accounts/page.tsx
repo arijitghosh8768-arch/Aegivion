@@ -22,6 +22,7 @@ import { cn } from "@/lib/utils";
 import type { CloudAccount, ProviderId } from "@/lib/types";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { fetchApi } from "@/lib/api-client";
+import { invalidateAllCloudQueries } from "@/lib/query-invalidation";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 
@@ -98,32 +99,62 @@ export default function CloudAccountsPage() {
 
   const externalId = awsSetupData?.external_id || "";
 
-  const { data: accountsData, isLoading } = useQuery<{ success: boolean; data: Record<string, unknown>[] }>({
+  const { data: accountsData, isLoading, isError: accountsError } = useQuery<{ success: boolean; data: Record<string, unknown>[] }>({
     queryKey: ["cloud_accounts"],
     queryFn: () => fetchApi("/v1/cloud-accounts"),
+  });
+
+  const { data: assetsData } = useQuery<{ assets: any[] }>({
+    queryKey: ["assets"],
+    queryFn: () => fetchApi("/v1/assets"),
+  });
+
+  const { data: findingsData } = useQuery<{ findings: any[] }>({
+    queryKey: ["findings"],
+    queryFn: () => fetchApi("/v1/findings"),
   });
 
   const rawAccountsList = Array.isArray(accountsData?.data)
     ? accountsData.data
     : Array.isArray((accountsData as any)?.accounts)
-    ? (accountsData as any).accounts
-    : [];
+      ? (accountsData as any).accounts
+      : [];
 
-  const accounts: CloudAccount[] = rawAccountsList.map((acc: any) => ({
-    id: acc.id || "unknown",
-    provider: (acc.provider as ProviderId) || "aws",
-    name: acc.account_name || acc.name || "Unknown",
-    accountId: acc.account_id || acc.id || "Unknown",
-    status: (acc.connection_status?.toLowerCase() === "failed" || acc.status?.toLowerCase() === "failed") ? "error" : "connected",
-    regions: acc.default_region ? 1 : 0,
-    lastScan: acc.last_sync_at || new Date().toISOString(),
-    resources: 0,
-    findings: 0,
-    critical: 0,
-    healthScore: 100,
-    coverage: ["EC2", "S3", "IAM"],
-    plan: "Pro",
-  }));
+  const allAssets = assetsData?.assets || [];
+  const allFindings = findingsData?.findings || [];
+
+  const accounts: CloudAccount[] = rawAccountsList.map((acc: any) => {
+    const providerKey = String(acc.provider || "aws").toLowerCase();
+    const accAssets = allAssets.filter(
+      (a: any) =>
+        (a.account_id && String(a.account_id) === String(acc.id)) ||
+        (!a.account_id && String(a.provider || "").toLowerCase() === providerKey)
+    );
+    const accFindings = allFindings.filter(
+      (f: any) =>
+        (f.cloud_account_id && String(f.cloud_account_id) === String(acc.id)) ||
+        (!f.cloud_account_id && String(f.cloud_provider || "").toLowerCase() === providerKey)
+    );
+    const critCount = accFindings.filter(
+      (f: any) => String(f.severity || "").toLowerCase() === "critical" && String(f.status || "").toLowerCase() === "open"
+    ).length;
+
+    return {
+      id: acc.id || "unknown",
+      provider: (acc.provider as ProviderId) || "aws",
+      name: acc.account_name || acc.name || "Unknown",
+      accountId: acc.account_id || acc.id || "Unknown",
+      status: (acc.connection_status?.toLowerCase() === "failed" || acc.status?.toLowerCase() === "failed") ? "error" : "connected",
+      regions: acc.default_region ? 1 : 0,
+      lastScan: acc.last_sync_at || new Date().toISOString(),
+      resources: accAssets.length,
+      findings: accFindings.length,
+      critical: critCount,
+      healthScore: Math.max(0, 100 - critCount * 10 - (accFindings.length - critCount) * 2),
+      coverage: ["EC2", "S3", "IAM"],
+      plan: "Pro",
+    };
+  });
 
   const total = accounts.length;
   const connected = accounts.filter((a) => a.status === "connected").length;
@@ -157,7 +188,7 @@ export default function CloudAccountsPage() {
       setConnectError(null);
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["cloud_accounts"] });
+      invalidateAllCloudQueries(queryClient);
       queryClient.invalidateQueries({ queryKey: ["aws_setup_context"] });
       setConnectOpen(false);
       setConnectStep(0);
@@ -171,12 +202,19 @@ export default function CloudAccountsPage() {
     }
   });
 
+  const scanMutation = useMutation({
+    mutationFn: () => fetchApi("/v1/findings/scan", { method: "POST" }),
+    onSuccess: () => {
+      invalidateAllCloudQueries(queryClient);
+    },
+    onSettled: () => {
+      setScanning(null);
+    },
+  });
+
   const runScan = (id: string) => {
     setScanning(id);
-    setTimeout(() => {
-      setScanning(null);
-      // In a real app we'd trigger a mutation here too
-    }, 1600);
+    scanMutation.mutate();
   };
 
   return (
@@ -511,7 +549,7 @@ function Stat({ label, value, accent }: { label: string; value: string; accent?:
       <div className="text-[10px] text-muted-foreground">{label}</div>
     </div>
   );
-}function StepRow({
+} function StepRow({
   n,
   title,
   active,

@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { fetchApi } from "@/lib/api-client";
 import { motion, AnimatePresence } from "framer-motion";
 import { Network, Boxes, Route, Zap, Filter, Plug, X, Maximize2 } from "lucide-react";
@@ -41,12 +41,19 @@ interface TopologyData {
 }
 
 export default function CloudTopologyPage() {
+  const queryClient = useQueryClient();
   const { connectedClouds, connectCloud, disconnectCloud, disconnectAllClouds } = useAppStore();
-  const hasClouds = connectedClouds.length > 0;
+
+  const { data: accountsRes } = useQuery<{ data?: any[]; accounts?: any[] }>({
+    queryKey: ["cloud_accounts"],
+    queryFn: () => fetchApi("/v1/cloud-accounts"),
+  });
+  const liveAccounts = accountsRes?.data || accountsRes?.accounts || [];
+  const hasClouds = liveAccounts.length > 0 || connectedClouds.length > 0;
 
   const [connectFor, setConnectFor] = useState<ProviderId | null>(null);
 
-  const { data, isLoading } = useQuery<TopologyData>({
+  const { data, isLoading, isFetching, isError } = useQuery<TopologyData>({
     queryKey: ["topology"],
     queryFn: () => fetchApi("/v1/topology"),
     enabled: hasClouds,
@@ -69,9 +76,16 @@ export default function CloudTopologyPage() {
   const [refreshing, setRefreshing] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
 
-  const refresh = () => {
+  const refresh = async () => {
     setRefreshing(true);
-    setTimeout(() => setRefreshing(false), 1400);
+    try {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["cloud_accounts"] }),
+        queryClient.invalidateQueries({ queryKey: ["topology"] }),
+      ]);
+    } finally {
+      setRefreshing(false);
+    }
   };
 
   const filteredNodes = useMemo(() => {

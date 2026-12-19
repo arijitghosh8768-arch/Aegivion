@@ -11,12 +11,13 @@ import { cn } from "@/lib/utils";
 import type { Alert } from "@/lib/types";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { fetchApi } from "@/lib/api-client";
+import { invalidateAllCloudQueries } from "@/lib/query-invalidation";
 
 export default function ThreatsPage() {
   const queryClient = useQueryClient();
   const [expanded, setExpanded] = useState<string | null>(null);
 
-  const { data, isLoading } = useQuery<{ findings: any[] }>({
+  const { data, isLoading, isError, error } = useQuery<{ findings: any[] }>({
     queryKey: ["findings"],
     queryFn: () => fetchApi("/v1/findings"),
   });
@@ -52,7 +53,7 @@ export default function ThreatsPage() {
       techniqueId,
       source: f.cloud_provider || "Unknown",
       target: f.resource_name || f.resource_id || "Unknown",
-      account: "unknown",
+      account: f.cloud_account_id || f.account_id || f.cloud_provider || "N/A",
       confidence: f.confidence ?? 90,
       timestamp: f.first_seen || new Date().toISOString(),
       evidence: Object.entries(f.evidence || {}).map(([k, v]) => `${k}: ${v}`),
@@ -68,7 +69,7 @@ export default function ThreatsPage() {
       });
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["findings"] });
+      invalidateAllCloudQueries(queryClient);
     },
   });
 

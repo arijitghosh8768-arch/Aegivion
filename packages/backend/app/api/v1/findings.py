@@ -5,7 +5,7 @@ from app.core.tenant import get_current_organization
 
 from sqlalchemy.orm import Session
 from app.database import get_db
-from security.models.finding import Finding
+from app.models.finding import Finding
 from app.models.cloud import CloudAsset
 from app.models.organization import Organization
 from app.services.scanner import run_cloud_scan
@@ -77,6 +77,9 @@ def get_all_findings(
             "resource_type": f.resource_type,
             "cloud_provider": f.cloud_provider,
             "resource_name": getattr(f, 'resource_name', ''),
+            "resource_region": getattr(f, 'resource_region', 'global'),
+            "rule_id": getattr(f, 'rule_id', ''),
+            "risk_score": getattr(f, 'risk_score', 0) or 0,
             "assigned_to": getattr(f, 'assigned_to', None),
             "notes": getattr(f, 'notes', []),
             "timeline": getattr(f, 'timeline', []),

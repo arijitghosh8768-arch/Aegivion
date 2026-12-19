@@ -48,7 +48,7 @@ export default function AssetsPage() {
     if (t) setType(t);
   }, []);
 
-  const { data: rawData, isLoading } = useQuery({
+  const { data: rawData, isLoading, isError } = useQuery({
     queryKey: ["assets"],
     queryFn: () => fetchApi<{ assets: any[] }>("/v1/assets"),
   });
@@ -61,7 +61,7 @@ export default function AssetsPage() {
       type: a.type || "unknown",
       provider: (a.provider?.toLowerCase() || "aws") as ProviderId,
       region: a.region || "unknown",
-      account: a.account || "unknown",
+      account: a.account_id || a.cloud_account_id || a.account || "N/A",
       riskScore: a.business_criticality === "HIGH" ? 85 : a.business_criticality === "MEDIUM" ? 50 : 20,
       critical: a.business_criticality === "HIGH" || a.environment === "PRODUCTION",
       publicExposed: a.internet_exposed === true,

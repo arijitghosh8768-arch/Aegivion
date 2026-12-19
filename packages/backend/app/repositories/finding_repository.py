@@ -1,4 +1,4 @@
-from security.models.finding import Finding
+from app.models.finding import Finding
 from app.models.cloud import CloudAsset
 from app.models.cloud_account import CloudAccountV2
 import uuid

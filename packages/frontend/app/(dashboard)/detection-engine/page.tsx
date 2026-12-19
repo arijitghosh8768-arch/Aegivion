@@ -5,6 +5,7 @@ import { motion } from "framer-motion";
 import { Radar, ShieldCheck, Bug, FileCheck2, ChevronDown, ChevronUp, CheckCircle2, XCircle, Loader2 } from "lucide-react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { fetchApi } from "@/lib/api-client";
+import { invalidateAllCloudQueries } from "@/lib/query-invalidation";
 import { PageHeader } from "@/components/shared/page-header";
 import { SeverityBadge, StatusPill } from "@/components/shared/severity";
 import { ProviderMark } from "@/components/shared/provider-mark";
@@ -67,21 +68,40 @@ export default function DetectionEnginePage() {
 
   const { data: rawData, isLoading, isError } = useQuery({
     queryKey: ["findings-list"],
-    queryFn: () => fetchApi<{ findings: LiveFinding[] }>("/v1/findings"),
+    queryFn: () => fetchApi<{ findings: any[] }>("/v1/findings"),
     refetchInterval: 30000,
   });
 
-  const findings: LiveFinding[] = useMemo(() => rawData?.findings ?? [], [rawData]);
+  const findings: LiveFinding[] = useMemo(() => {
+    return (rawData?.findings ?? []).map((f: any) => {
+      const firstMitre = Array.isArray(f.mitre_mappings) && f.mitre_mappings.length > 0 ? f.mitre_mappings[0] : null;
+      const remSteps = Array.isArray(f.remediation)
+        ? f.remediation
+        : Array.isArray(f.remediation_steps)
+        ? f.remediation_steps
+        : f.remediation_steps && typeof f.remediation_steps === "object"
+        ? Object.values(f.remediation_steps).map(String)
+        : [];
+      return {
+        ...f,
+        severity: (f.severity?.toLowerCase() || "medium") as LiveFinding["severity"],
+        status: (f.status?.toLowerCase() || "open") as FindingStatus,
+        mitre_technique: f.mitre_technique || firstMitre?.technique_id || firstMitre?.technique,
+        mitre_tactic: f.mitre_tactic || firstMitre?.tactic,
+        remediation: remSteps,
+      };
+    });
+  }, [rawData]);
 
   const updateMutation = useMutation({
     mutationFn: ({ id, status }: { id: string; status: FindingStatus }) =>
       fetchApi(`/v1/findings/${id}`, { method: "PATCH", body: JSON.stringify({ status }) }),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["findings-list"] }),
+    onSuccess: () => invalidateAllCloudQueries(queryClient),
   });
 
   const scanMutation = useMutation({
     mutationFn: () => fetchApi("/v1/findings/scan", { method: "POST" }),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["findings-list"] }),
+    onSuccess: () => invalidateAllCloudQueries(queryClient),
   });
 
   const filtered = useMemo(() => {

@@ -44,21 +44,20 @@ async def generate_security_report(
         
     compliance = db.query(ComplianceControlResult).filter(ComplianceControlResult.organization_id == user_org_id).all()
 
-    # Fallback to mock values if empty
-    crit_findings = len([f for f in findings if f.severity.value.lower() == "critical"]) if findings else 2
-    high_findings = len([f for f in findings if f.severity.value.lower() == "high"]) if findings else 6
-    med_findings = len([f for f in findings if f.severity.value.lower() == "medium"]) if findings else 12
-    low_findings = len([f for f in findings if f.severity.value.lower() == "low"]) if findings else 15
-    
-    total_assets = len(assets) if assets else 247
-    high_risk_assets = 12 if not assets else len([a for a in assets if "prod" in getattr(a, 'name', '').lower() or "critical" in str(a.metadata_json)])
-    
-    open_incidents = len([i for i in incidents if i.status.value.lower() == "open"]) if incidents else 4
-    investigating_incidents = len([i for i in incidents if i.status.value.lower() == "investigating"]) if incidents else 1
+    crit_findings = len([f for f in findings if str(getattr(f.severity, "value", f.severity)).lower() == "critical"])
+    high_findings = len([f for f in findings if str(getattr(f.severity, "value", f.severity)).lower() == "high"])
+    med_findings = len([f for f in findings if str(getattr(f.severity, "value", f.severity)).lower() == "medium"])
+    low_findings = len([f for f in findings if str(getattr(f.severity, "value", f.severity)).lower() == "low"])
 
-    pass_comp = len([c for c in compliance if c.status.value == "PASS"]) if compliance else 12
-    fail_comp = len([c for c in compliance if c.status.value == "FAIL"]) if compliance else 5
-    na_comp = len([c for c in compliance if c.status.value == "NOT_ASSESSED"]) if compliance else 2
+    total_assets = len(assets)
+    high_risk_assets = len([a for a in assets if "prod" in getattr(a, 'name', '').lower() or "critical" in str(getattr(a, 'metadata_json', ''))])
+
+    open_incidents = len([i for i in incidents if str(getattr(i.status, "value", i.status)).lower() == "open"])
+    investigating_incidents = len([i for i in incidents if str(getattr(i.status, "value", i.status)).lower() == "investigating"])
+
+    pass_comp = len([c for c in compliance if str(getattr(c.status, "value", c.status)) == "PASS"])
+    fail_comp = len([c for c in compliance if str(getattr(c.status, "value", c.status)) == "FAIL"])
+    na_comp = len([c for c in compliance if str(getattr(c.status, "value", c.status)) == "NOT_ASSESSED"])
 
     # Build Posture Snapshot
     snapshot = SecurityPostureSnapshot(
@@ -106,42 +105,29 @@ def get_reports_library(
 ):
     """Retrieve historical assessment reports with tenant isolation"""
     user_org_id = get_current_organization(current_user, db)
-    reports = db.query(GeneratedReport).filter(GeneratedReport.organization_id == user_org_id).all()
-    
-    if not reports:
-        # Build mock report logs so the dashboard is immediately functional
-        mock_reports = [
-            GeneratedReport(
-                organization_id=user_org_id,
-                cloud_account_id="acc-default",
-                snapshot_id="POSTURE-001",
-                report_type=ReportType.EXECUTIVE,
-                title="Executive Security Posture Review",
-                status=ReportStatus.COMPLETED,
-                content={
-                    "summary": "Overall posture is HIGH RISK. Key findings relate to open port exposures and administrative roles without MFA.",
-                    "priorities": ["Restrict public SSH to VPC boundaries", "Configure MFA policies across administrators"]
-                }
+    from sqlalchemy import text
+    try:
+        rows = db.execute(
+            text(
+                "SELECT id, title, report_type, status, snapshot_id, created_at "
+                "FROM generated_reports WHERE organization_id = :org_id ORDER BY created_at DESC"
             ),
-            GeneratedReport(
-                organization_id=user_org_id,
-                cloud_account_id="acc-default",
-                snapshot_id="POSTURE-002",
-                report_type=ReportType.TECHNICAL,
-                title="Technical Assessment Detail Report",
-                status=ReportStatus.COMPLETED,
-                content={
-                    "summary": "Technical review of EC2 workloads, public subnet ingress definitions, and S3 bucket block policies.",
-                    "priorities": ["Audit IAM instance profile credentials validation", "Enforce S3 public access block configuration"]
-                }
-            )
+            {"org_id": uuid.UUID(str(user_org_id))},
+        ).fetchall()
+        reports = [
+            {
+                "id": str(r[0]),
+                "title": r[1],
+                "report_type": r[2],
+                "status": r[3],
+                "snapshot_id": r[4],
+                "created_at": r[5].isoformat() if hasattr(r[5], "isoformat") else str(r[5]),
+            }
+            for r in rows
         ]
-        for mr in mock_reports:
-            db.add(mr)
-        db.commit()
-        reports = db.query(GeneratedReport).filter(GeneratedReport.organization_id == user_org_id).all()
-
-    return {"reports": [r.dict() for r in reports]}
+        return {"reports": reports}
+    except Exception:
+        return {"reports": []}
 
 @router.get("/export")
 def export_findings_report(
