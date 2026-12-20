@@ -139,7 +139,30 @@ class AWSCloudSync:
                     if last_success:
                         v1.last_success_at = now_dt
 
-                v2 = session.query(CloudAccountV2).filter(CloudAccountV2.id == acc_uuid).first()
+                v2 = (
+                    session.query(CloudAccountV2)
+                    .filter(
+                        CloudAccountV2.id == acc_uuid,
+                        CloudAccountV2.connection_status != "pending",
+                    )
+                    .first()
+                )
+                if v2 is None:
+                    verified_acct_id = (self.verified_identity or {}).get("account_id")
+                    if verified_acct_id:
+                        try:
+                            org_uuid = uuid.UUID(self.organization_id)
+                            v2 = (
+                                session.query(CloudAccountV2)
+                                .filter(
+                                    CloudAccountV2.organization_id == org_uuid,
+                                    CloudAccountV2.provider == "aws",
+                                    CloudAccountV2.account_id == str(verified_acct_id),
+                                )
+                                .first()
+                            )
+                        except Exception:
+                            v2 = None
                 if v2:
                     v2.connection_status = "connected" if status == "HEALTHY" else status.lower()
                     v2.last_sync_at = now_dt
@@ -275,6 +298,9 @@ class AWSCloudSync:
             if "AccessDenied" in err_str or "UnauthorizedOperation" in err_str:
                 self.last_error_code = "DISCOVERY_PERMISSION_DENIED"
                 self.last_error = "Discovery permission denied (DISCOVERY_PERMISSION_DENIED). Ensure the IAM role has read-only permissions for EC2, S3, IAM, VPC, Security Groups, and RDS."
+            elif "CloudAccountV2 mapping" in err_str:
+                self.last_error_code = "ACCOUNT_MAPPING_ERROR"
+                self.last_error = err_str
             elif "SQL" in err_str or "column" in err_str or "relation" in err_str or "IntegrityError" in type(exc).__name__:
                 self.last_error_code = "DB_PERSISTENCE_ERROR"
                 self.last_error = f"Database persistence failed during AWS sync ({type(exc).__name__})."
@@ -406,6 +432,126 @@ class AWSCloudSync:
                 supabase.table("cloud_assets").insert(supabase_row).execute()
         self._sync_digital_twin(assets)
 
+    def _resolve_or_provision_v2_account(self, session: Any, org_uuid: uuid.UUID) -> uuid.UUID:
+        """
+        Resolve the tenant-scoped CloudAccountV2 UUID for asset persistence, provisioning
+        a connected V2 row (reusing the canonical V1 UUID) if only a V1 CloudAccount exists.
+        Never returns None and never associates an account belonging to another organization.
+        """
+        from app.models.cloud import CloudAccount
+        from app.models.cloud_account import CloudAccountV2
+
+        candidate: Optional[uuid.UUID] = None
+        try:
+            candidate = uuid.UUID(str(self.cloud_account_id))
+        except Exception:
+            candidate = None
+
+        verified_acct_id = (self.verified_identity or {}).get("account_id")
+
+        if candidate is not None:
+            v2_match = (
+                session.query(CloudAccountV2)
+                .filter(
+                    CloudAccountV2.id == candidate,
+                    CloudAccountV2.organization_id == org_uuid,
+                    CloudAccountV2.connection_status != "pending",
+                )
+                .first()
+            )
+            if v2_match is not None:
+                return v2_match.id
+
+        v1_match = None
+        if candidate is not None:
+            v1_match = (
+                session.query(CloudAccount)
+                .filter(
+                    CloudAccount.id == candidate,
+                    CloudAccount.organization_id == org_uuid,
+                )
+                .first()
+            )
+
+        actual_account_id = (
+            getattr(v1_match, "provider_account_id", None) if v1_match is not None else None
+        ) or verified_acct_id
+
+        if actual_account_id:
+            v2_by_acct = (
+                session.query(CloudAccountV2)
+                .filter(
+                    CloudAccountV2.organization_id == org_uuid,
+                    CloudAccountV2.provider == "aws",
+                    CloudAccountV2.account_id == str(actual_account_id),
+                )
+                .first()
+            )
+            if v2_by_acct is not None:
+                return v2_by_acct.id
+
+            canonical_v1 = (
+                session.query(CloudAccount)
+                .filter(
+                    CloudAccount.organization_id == org_uuid,
+                    CloudAccount.provider_account_id == str(actual_account_id),
+                )
+                .order_by(CloudAccount.created_at.asc())
+                .first()
+            ) or v1_match
+
+            if canonical_v1 is not None:
+                id_taken = (
+                    session.query(CloudAccountV2)
+                    .filter(CloudAccountV2.id == canonical_v1.id)
+                    .first()
+                )
+                new_v2_id = canonical_v1.id if id_taken is None else uuid.uuid4()
+                new_v2 = CloudAccountV2(
+                    id=new_v2_id,
+                    organization_id=org_uuid,
+                    provider="aws",
+                    account_id=str(actual_account_id),
+                    account_name=canonical_v1.name,
+                    name=canonical_v1.name,
+                    default_region=getattr(canonical_v1, "aws_region", None) or self.region,
+                    connection_status="connected",
+                    role_arn=getattr(canonical_v1, "role_arn", None) or self.role_arn,
+                    external_id=getattr(canonical_v1, "external_id", None) or self.external_id,
+                    is_active=True,
+                )
+                session.add(new_v2)
+                session.flush()
+                logger.info(
+                    "aws_v2_account_provisioned_from_v1 cloud_account_id=%s v2_id=%s organization_id=%s aws_account_id=%s",
+                    canonical_v1.id,
+                    new_v2.id,
+                    org_uuid,
+                    actual_account_id,
+                )
+                return new_v2.id
+
+        v2_org = (
+            session.query(CloudAccountV2)
+            .filter(
+                CloudAccountV2.organization_id == org_uuid,
+                CloudAccountV2.provider == "aws",
+                CloudAccountV2.connection_status != "pending",
+            )
+            .first()
+        )
+        if v2_org is not None:
+            return v2_org.id
+
+        logger.error(
+            "aws_persist_assets_failed_missing_account_mapping organization_id=%s cloud_account_id=%s",
+            org_uuid,
+            self.cloud_account_id,
+        )
+        raise ValueError(
+            f"Cannot resolve CloudAccountV2 mapping for organization={org_uuid} cloud_account_id={self.cloud_account_id}."
+        )
+
     def _persist_assets(self, assets: List[Dict[str, Any]]) -> int:
         """
         Persist discovered assets and relationships to PostgreSQL CloudAsset & AssetRelationship
@@ -430,29 +576,8 @@ class AWSCloudSync:
         persisted = 0
         try:
             from app.models.cloud import CloudAsset, AssetRelationship
-            from app.models.cloud_account import CloudAccountV2
 
-            acc_uuid: Optional[uuid.UUID] = None
-            try:
-                candidate = uuid.UUID(self.cloud_account_id)
-                v2_match = session.query(CloudAccountV2).filter(CloudAccountV2.id == candidate).first()
-                if v2_match:
-                    acc_uuid = v2_match.id
-            except Exception:
-                v2_match = None
-
-            if acc_uuid is None:
-                v2_org = (
-                    session.query(CloudAccountV2)
-                    .filter(
-                        CloudAccountV2.organization_id == org_uuid,
-                        CloudAccountV2.provider == "aws",
-                        CloudAccountV2.connection_status != "pending",
-                    )
-                    .first()
-                )
-                if v2_org:
-                    acc_uuid = v2_org.id
+            acc_uuid = self._resolve_or_provision_v2_account(session, org_uuid)
 
             now_dt = datetime.now(timezone.utc)
             for asset in assets:
@@ -467,11 +592,20 @@ class AWSCloudSync:
                         CloudAsset.account_id == acc_uuid,
                     )
                     .first()
-                    if acc_uuid is not None
-                    else session.query(CloudAsset).filter(CloudAsset.resource_id == resource_id).first()
                 )
+                if existing is None:
+                    existing = (
+                        session.query(CloudAsset)
+                        .filter(
+                            CloudAsset.resource_id == resource_id,
+                            CloudAsset.account_id.is_(None),
+                            CloudAsset.provider == "AWS",
+                        )
+                        .first()
+                    )
 
                 if existing:
+                    existing.account_id = acc_uuid
                     existing.name = asset.get("name") or existing.name
                     existing.type = asset.get("type") or existing.type
                     existing.region = asset.get("region") or existing.region
@@ -510,7 +644,10 @@ class AWSCloudSync:
                             )
                             .first()
                         )
-                        if not existing_rel:
+                        if existing_rel:
+                            if existing_rel.cloud_account_id is None:
+                                existing_rel.cloud_account_id = acc_uuid
+                        else:
                             session.add(
                                 AssetRelationship(
                                     id=uuid.uuid4(),

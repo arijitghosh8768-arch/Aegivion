@@ -439,6 +439,7 @@ def add_cloud_account(
                         CloudAccount.organization_id == org_uuid_chk,
                         CloudAccount.provider_account_id == str(provider_account_id),
                     )
+                    .order_by(CloudAccount.created_at.asc())
                     .first()
                 )
                 existing_v2 = (
@@ -511,30 +512,51 @@ def add_cloud_account(
                 org_uuid = uuid.uuid4()
 
             if hasattr(db, "add"):
-                target_v2 = existing_v2 or pending_v2
-                if target_v2 is not None:
-                    target_v2.account_id = str(provider_account_id)
-                    target_v2.account_name = name
-                    target_v2.name = name
-                    target_v2.default_region = account_data.get("default_region", "us-east-1")
-                    target_v2.connection_status = "connected"
-                    target_v2.role_arn = role_arn
-                    target_v2.external_id = external_id
-                    target_v2.last_error = None
+                if existing_v2 is not None:
+                    existing_v2.account_id = str(provider_account_id)
+                    existing_v2.account_name = name
+                    existing_v2.name = name
+                    existing_v2.default_region = account_data.get("default_region", "us-east-1")
+                    existing_v2.connection_status = "connected"
+                    existing_v2.role_arn = role_arn
+                    existing_v2.external_id = external_id
+                    existing_v2.last_error = None
                 else:
-                    v2_account = CloudAccountV2(
-                        id=acc_uuid,
-                        organization_id=org_uuid,
-                        provider=provider.lower(),
-                        account_id=str(provider_account_id),
-                        account_name=name,
-                        name=name,
-                        default_region=account_data.get("default_region", "us-east-1"),
-                        connection_status="connected",
-                        role_arn=role_arn,
-                        external_id=external_id
+                    # Preserve pending_v2 as the External ID initiation record; create a connected
+                    # CloudAccountV2 record reusing the canonical V1 UUID (acc_uuid).
+                    v2_by_id = (
+                        db.query(CloudAccountV2).filter(CloudAccountV2.id == acc_uuid).first()
+                        if hasattr(db, "query")
+                        else None
                     )
-                    db.add(v2_account)
+                    if (
+                        v2_by_id is not None
+                        and v2_by_id.organization_id == org_uuid
+                        and v2_by_id.connection_status != "pending"
+                    ):
+                        v2_by_id.account_id = str(provider_account_id)
+                        v2_by_id.account_name = name
+                        v2_by_id.name = name
+                        v2_by_id.default_region = account_data.get("default_region", "us-east-1")
+                        v2_by_id.connection_status = "connected"
+                        v2_by_id.role_arn = role_arn
+                        v2_by_id.external_id = external_id
+                        v2_by_id.last_error = None
+                    else:
+                        v2_id = acc_uuid if v2_by_id is None else uuid.uuid4()
+                        v2_account = CloudAccountV2(
+                            id=v2_id,
+                            organization_id=org_uuid,
+                            provider=provider.lower(),
+                            account_id=str(provider_account_id),
+                            account_name=name,
+                            name=name,
+                            default_region=account_data.get("default_region", "us-east-1"),
+                            connection_status="connected",
+                            role_arn=role_arn,
+                            external_id=external_id,
+                        )
+                        db.add(v2_account)
 
                 if existing_v1 is None:
                     existing_by_id = db.query(CloudAccount).filter(CloudAccount.id == acc_uuid).first() if hasattr(db, "query") else None
