@@ -347,7 +347,10 @@ class AWSCloudSync:
                 "status": raw_resource.get("status", "ACTIVE"),
                 "metadata_json": config,
                 "configuration": config,
-                "internet_exposed": bool(raw_resource.get("internet_exposed", False)),
+                "internet_exposed": bool(
+                    raw_resource.get("internet_exposed")
+                    or (config.get("internet_exposed") if isinstance(config, dict) else False)
+                ),
                 "relationships": rels,
                 "provider_metadata": {"raw": False, "relationships": rels},
             }

@@ -36,6 +36,7 @@ class ExceptionCreate(BaseModel):
 class NoteCreate(BaseModel):
     content: str
 
+@router.get("")
 @router.get("/")
 def get_all_findings(
     current_user: Dict[str, Any] = Depends(get_current_user),

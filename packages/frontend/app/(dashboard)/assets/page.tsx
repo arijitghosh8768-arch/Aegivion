@@ -30,6 +30,38 @@ import type { Asset, ProviderId } from "@/lib/types";
 
 const PAGE = 8;
 
+/**
+ * Explainable asset risk score (0-100) derived from actual exposure,
+ * exposed service severity, backend importance_score, and criticality.
+ * Keeps ownership metadata (e.g. UNKNOWN) separate from security exposure.
+ */
+function computeAssetRiskScore(a: any): number {
+  const criticality = String(a.business_criticality || "").toUpperCase();
+  let score = criticality === "HIGH" ? 75 : criticality === "MEDIUM" ? 45 : 15;
+
+  const isPublic = Boolean(a.internet_exposed === true || a.metadata_json?.internet_exposed === true);
+  if (isPublic) {
+    score += 45;
+  }
+
+  const exposedServices = Array.isArray(a.metadata_json?.exposed_services)
+    ? a.metadata_json.exposed_services
+    : [];
+  if (exposedServices.some((s: any) => String(s?.severity || "").toLowerCase() === "critical")) {
+    score += 20;
+  } else if (exposedServices.some((s: any) => String(s?.severity || "").toLowerCase() === "high")) {
+    score += 15;
+  } else if (exposedServices.length > 0) {
+    score += 10;
+  }
+
+  if (typeof a.importance_score === "number" && a.importance_score > 0) {
+    score = Math.max(score, Math.round(a.importance_score));
+  }
+
+  return Math.min(100, score);
+}
+
 export default function AssetsPage() {
   const router = useRouter();
   const [query, setQuery] = useState("");
@@ -62,9 +94,9 @@ export default function AssetsPage() {
       provider: (a.provider?.toLowerCase() || "aws") as ProviderId,
       region: a.region || "unknown",
       account: a.account_id || a.cloud_account_id || a.account || "N/A",
-      riskScore: a.business_criticality === "HIGH" ? 85 : a.business_criticality === "MEDIUM" ? 50 : 20,
-      critical: a.business_criticality === "HIGH" || a.environment === "PRODUCTION",
-      publicExposed: a.internet_exposed === true,
+      riskScore: computeAssetRiskScore(a),
+      critical: a.business_criticality === "HIGH" || a.environment === "PRODUCTION" || a.internet_exposed === true,
+      publicExposed: Boolean(a.internet_exposed === true || a.metadata_json?.internet_exposed === true),
       tags: [a.environment, a.department, a.application].filter(Boolean) as string[],
       lastSeen: a.last_seen || a.updated_at || "Unknown",
       owner: a.owner || "Unknown",

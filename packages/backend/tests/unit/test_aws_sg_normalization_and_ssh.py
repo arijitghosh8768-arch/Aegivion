@@ -1,6 +1,13 @@
 import uuid
 from unittest.mock import MagicMock, patch
+from fastapi.testclient import TestClient
 import pytest
+
+from app.main import app
+from app.core.security import SecurityService
+from app.models.user import User
+from app.models.role import Role
+from app.models.organization_member import OrganizationMember
 
 from app.cloud.aws.collectors.security_groups import SecurityGroupCollector
 from app.cloud.aws.sync import AWSCloudSync
@@ -237,6 +244,169 @@ def test_legacy_securitygroup_alias_supported_in_sync_executor_and_compliance():
             db.query(CloudAsset).filter(CloudAsset.account_id == acc_id).delete(synchronize_session=False)
             db.query(CloudAccountV2).filter(CloudAccountV2.organization_id == org.id).delete(synchronize_session=False)
             db.query(Organization).filter(Organization.id == org.id).delete(synchronize_session=False)
+            db.commit()
+        except Exception:
+            db.rollback()
+        db.close()
+
+
+def test_sg_internet_exposed_propagates_for_public_ssh_and_false_for_private():
+    """Public SSH SG propagates configuration.internet_exposed=True to top-level/DB; private SG remains False."""
+    public_raw = {
+        "GroupId": "sg-pub-prop",
+        "GroupName": "pub-ssh",
+        "VpcId": "vpc-123",
+        "OwnerId": "556501832657",
+        "IpPermissions": [
+            {"IpProtocol": "tcp", "FromPort": 22, "ToPort": 22, "IpRanges": [{"CidrIp": "0.0.0.0/0"}]}
+        ],
+        "IpPermissionsEgress": [],
+    }
+    private_raw = {
+        "GroupId": "sg-priv-prop",
+        "GroupName": "priv-sg",
+        "VpcId": "vpc-123",
+        "OwnerId": "556501832657",
+        "IpPermissions": [
+            {"IpProtocol": "tcp", "FromPort": 22, "ToPort": 22, "IpRanges": [{"CidrIp": "10.0.0.0/8"}]}
+        ],
+        "IpPermissionsEgress": [],
+    }
+    norm_pub, _ = _run_ssh_pipeline(public_raw)
+    norm_priv, _ = _run_ssh_pipeline(private_raw)
+    assert norm_pub["internet_exposed"] is True
+    assert norm_priv["internet_exposed"] is False
+
+    # Verify DB persistence via AWSCloudSync._persist_assets
+    db = next(get_db())
+    org = Organization(name=f"SG Exp Org {uuid.uuid4().hex[:6]}", slug=f"sg-exp-{uuid.uuid4().hex[:6]}")
+    db.add(org)
+    db.flush()
+    acc_id = uuid.uuid4()
+    try:
+        db.add(
+            CloudAccountV2(
+                id=acc_id,
+                organization_id=org.id,
+                provider="aws",
+                account_id="556501832657",
+                account_name="Exp AWS",
+                name="Exp AWS",
+                default_region="ap-south-1",
+                connection_status="connected",
+            )
+        )
+        db.commit()
+
+        with patch("app.cloud.aws.client.get_aws_session", return_value=MagicMock()):
+            sync = AWSCloudSync(
+                organization_id=str(org.id),
+                cloud_account_id=str(acc_id),
+                default_region="ap-south-1",
+                db=db,
+            )
+            sync._persist_assets([norm_pub, norm_priv])
+
+        pub_row = db.query(CloudAsset).filter(CloudAsset.account_id == acc_id, CloudAsset.resource_id == "sg:sg-pub-prop").first()
+        priv_row = db.query(CloudAsset).filter(CloudAsset.account_id == acc_id, CloudAsset.resource_id == "sg:sg-priv-prop").first()
+        assert pub_row is not None and pub_row.internet_exposed is True
+        assert priv_row is not None and priv_row.internet_exposed is False
+    finally:
+        try:
+            db.query(CloudAsset).filter(CloudAsset.account_id == acc_id).delete(synchronize_session=False)
+            db.query(CloudAccountV2).filter(CloudAccountV2.organization_id == org.id).delete(synchronize_session=False)
+            db.query(Organization).filter(Organization.id == org.id).delete(synchronize_session=False)
+            db.commit()
+        except Exception:
+            db.rollback()
+        db.close()
+
+
+def test_get_findings_without_trailing_slash_returns_200_and_enforces_tenant_isolation():
+    """GET /api/v1/findings (no trailing slash) returns 200 without 307 redirect, requires auth, and isolates tenants."""
+    anon = TestClient(app)
+    assert anon.get("/api/v1/findings", follow_redirects=False).status_code == 401
+
+    db = next(get_db())
+    org_a = Organization(name=f"FindOrgA {uuid.uuid4().hex[:6]}", slug=f"fa-{uuid.uuid4().hex[:6]}")
+    org_b = Organization(name=f"FindOrgB {uuid.uuid4().hex[:6]}", slug=f"fb-{uuid.uuid4().hex[:6]}")
+    db.add_all([org_a, org_b])
+    db.flush()
+
+    role = db.query(Role).filter(Role.name == "organization_admin").first()
+    if not role:
+        role = Role(name="organization_admin", organization_id=org_a.id)
+        db.add(role)
+        db.flush()
+
+    user_a = User(
+        email=f"fa_{uuid.uuid4().hex[:6]}@example.com",
+        first_name="A",
+        last_name="Admin",
+        password_hash="fakehash",
+        status="active",
+        organization_id=org_a.id,
+        role_id=role.id,
+    )
+    db.add(user_a)
+    db.flush()
+    db.add(OrganizationMember(user_id=user_a.id, organization_id=org_a.id, role="ORG_ADMIN"))
+
+    finding_a = Finding(
+        id=uuid.uuid4(),
+        organization_id=org_a.id,
+        title="Org A SSH Finding",
+        description="A",
+        severity="high",
+        status="open",
+        source="cspm",
+        resource_id="sg:sg-org-a",
+        resource_name="sg-org-a",
+        resource_type="security_group",
+        resource_region="ap-south-1",
+        cloud_provider="AWS",
+        rule_id="AWS-SG-001",
+        rule_name="SSH Exposed",
+        risk_score=80.0,
+    )
+    finding_b = Finding(
+        id=uuid.uuid4(),
+        organization_id=org_b.id,
+        title="Org B Secret Finding",
+        description="B",
+        severity="high",
+        status="open",
+        source="cspm",
+        resource_id="sg:sg-org-b",
+        resource_name="sg-org-b",
+        resource_type="security_group",
+        resource_region="ap-south-1",
+        cloud_provider="AWS",
+        rule_id="AWS-SG-001",
+        rule_name="SSH Exposed",
+        risk_score=80.0,
+    )
+    db.add_all([finding_a, finding_b])
+    db.commit()
+
+    try:
+        token_a = SecurityService().create_access_token(
+            user_id=str(user_a.id), org_id=str(org_a.id), role="organization_admin"
+        )
+        client_a = TestClient(app)
+        res = client_a.get(
+            "/api/v1/findings",
+            headers={"Authorization": f"Bearer {token_a}"},
+            follow_redirects=False,
+        )
+        assert res.status_code == 200, res.text
+        ids = {f["id"] for f in res.json()["findings"]}
+        assert str(finding_a.id) in ids
+        assert str(finding_b.id) not in ids
+    finally:
+        try:
+            db.query(Finding).filter(Finding.organization_id.in_([org_a.id, org_b.id])).delete(synchronize_session=False)
+            db.query(Organization).filter(Organization.id.in_([org_a.id, org_b.id])).delete(synchronize_session=False)
             db.commit()
         except Exception:
             db.rollback()
