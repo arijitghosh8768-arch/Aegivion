@@ -1,5 +1,8 @@
+export type BackendReportType = "EXECUTIVE" | "TECHNICAL" | "COMPLIANCE";
+
 export interface ReportTemplate {
   id: string;
+  reportType: BackendReportType;
   name: string;
   description: string;
   audience: string;
@@ -12,42 +15,46 @@ export interface ReportTemplate {
 export const REPORT_TEMPLATES: ReportTemplate[] = [
   {
     id: "rt-1",
+    reportType: "EXECUTIVE",
     name: "Executive Security Summary",
-    description: "Board-ready summary of posture. Risk driven by AWS IAM and GCP public storage exposure.",
+    description: "Board-ready posture summary derived from live findings, assets, and compliance controls.",
     audience: "CISO · Board",
-    cadence: "Monthly",
+    cadence: "On-demand",
     icon: "shield",
-    sections: ["Cross-Cloud Risk Drivers", "Posture score & trend", "Critical findings summary", "Major incidents", "Compliance highlights", "Top 5 recommendations"],
+    sections: ["Posture metrics", "Critical findings summary", "Open incidents", "Compliance highlights", "Top recommendations"],
     accent: "#6d5df6",
   },
   {
     id: "rt-2",
+    reportType: "TECHNICAL",
     name: "Security Posture Report",
-    description: "Deep dive across all control families with per-provider breakdown.",
+    description: "Technical breakdown of cloud assets, exposures, findings, and remediation status.",
     audience: "Security Team",
-    cadence: "Weekly",
+    cadence: "On-demand",
     icon: "chart",
-    sections: ["Asset inventory", "Findings by category", "IAM / network / data controls", "Provider health", "Remediation progress"],
+    sections: ["Asset inventory", "Findings by severity", "Remediation status", "Exposure summary"],
     accent: "#4f7cf7",
   },
   {
     id: "rt-3",
+    reportType: "COMPLIANCE",
     name: "Compliance Report",
-    description: "Framework-by-framework evidence pack for auditors.",
+    description: "Framework control pass, fail, and not-assessed summary from assessed cloud checks.",
     audience: "Auditors · Compliance",
-    cadence: "Quarterly",
+    cadence: "On-demand",
     icon: "scale",
-    sections: ["SOC 2 · PCI DSS · CIS · HIPAA · NIST", "Control evidence links", "Exceptions & waivers", "POA&M register"],
+    sections: ["Assessed control counts", "Pass / Fail / Not Assessed breakdown", "Control limitations"],
     accent: "#c35df5",
   },
   {
     id: "rt-4",
-    name: "Threat Intelligence Brief",
-    description: "Correlated attack activity, MITRE ATT&CK coverage and predictions.",
-    audience: "SOC · Threat Intel",
+    reportType: "TECHNICAL",
+    name: "Posture & Incident Brief",
+    description: "Configuration-derived posture and incident summary (automated assessment only; external threat intelligence feeds are not connected).",
+    audience: "SOC · Security Ops",
     cadence: "Daily",
     icon: "radar",
-    sections: ["Active kill chains", "Alerts by tactic", "MITRE coverage map", "72-hour attack forecast"],
+    sections: ["Open & investigating incidents", "Severity distribution", "Assessment limitations"],
     accent: "#f59e0b",
   },
 ];

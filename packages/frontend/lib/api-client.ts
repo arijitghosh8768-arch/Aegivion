@@ -112,6 +112,73 @@ export async function fetchApi<T>(
   return response.json();
 }
 
+export async function fetchBlob(
+  endpoint: string,
+  options: RequestInit = {}
+): Promise<{ blob: Blob; filename: string | null; contentType: string | null }> {
+  const baseUrl = process.env.NEXT_PUBLIC_API_URL || "https://aegivion.onrender.com";
+  const url = `${baseUrl}/api${endpoint}`;
+
+  const token = typeof window !== "undefined" ? localStorage.getItem("aegivion_token") : null;
+  const headers = new Headers(options.headers);
+  if (token) {
+    headers.set("Authorization", `Bearer ${token}`);
+  }
+
+  let response = await fetch(url, {
+    ...options,
+    headers,
+  });
+
+  if (
+    response.status === 401 &&
+    !endpoint.includes("/auth/login") &&
+    !endpoint.includes("/auth/refresh") &&
+    typeof window !== "undefined"
+  ) {
+    if (!refreshPromise) {
+      refreshPromise = refreshAccessToken().finally(() => {
+        refreshPromise = null;
+      });
+    }
+
+    const newToken = await refreshPromise;
+    if (newToken) {
+      headers.set("Authorization", `Bearer ${newToken}`);
+      response = await fetch(url, {
+        ...options,
+        headers,
+      });
+    } else {
+      localStorage.removeItem("aegivion_token");
+      localStorage.removeItem("aegivion_refresh_token");
+      window.location.href = "/login";
+    }
+  }
+
+  if (!response.ok) {
+    let message = "An error occurred while downloading the file.";
+    try {
+      const errorData = await response.json();
+      message =
+        (typeof errorData.detail === "string" ? errorData.detail : errorData.message) || message;
+    } catch {
+      // Non-JSON error response
+    }
+    throw new APIError(response.status, message);
+  }
+
+  const disposition = response.headers.get("content-disposition") || "";
+  const match = disposition.match(/filename="?([^";]+)"?/i);
+  const filename = match ? match[1] : null;
+
+  return {
+    blob: await response.blob(),
+    filename,
+    contentType: response.headers.get("content-type"),
+  };
+}
+
 export interface RemediationPlanAction {
   id: string;
   action_type: string;
