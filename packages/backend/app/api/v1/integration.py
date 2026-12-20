@@ -8,11 +8,13 @@ from datetime import datetime
 from app.database import get_db
 from app.core.rate_limit import limiter
 from app.models.cloud import ScanJob, ScanStatus, CloudAsset, CloudAccount
-from security.models.finding import Finding
+from app.models.finding import Finding
 from app.cloud.aws.scan.orchestrator import ScanOrchestrator
 from security.engine.risk_engine import ContextualRiskEngine
 from app.core.security import get_current_user
+from app.core.tenant import get_current_organization
 from app.api.deps import require_permission
+from app.models.cloud_account import CloudAccountV2
 
 router = APIRouter()
 
@@ -34,25 +36,26 @@ async def start_scan(
     current_user: Any = Depends(get_current_user)
 ):
     """Start a full AWS security scan in the background"""
-    # Verify account exists
+    user_org_id = get_current_organization(current_user, db)
     try:
-        acc_uuid = uuid.UUID(scan_req.cloud_account_id)
-        account = db.query(CloudAccount).filter_by(id=acc_uuid).first()
-        if not account:
-            raise HTTPException(status_code=404, detail="Cloud account not found")
-        
-        org_id = account.organization_id
-    except Exception:
-        # Fallback fake org ID for testing
-        org_id = uuid.uuid4()
-        
+        acc_uuid = uuid.UUID(str(scan_req.cloud_account_id))
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid cloud account ID format")
+
+    account = db.query(CloudAccount).filter(
+        CloudAccount.id == acc_uuid,
+        CloudAccount.organization_id == user_org_id,
+    ).first()
+    if not account:
+        raise HTTPException(status_code=404, detail="Cloud account not found for this organization")
+
     orchestrator = ScanOrchestrator(
-        cloud_account_id=scan_req.cloud_account_id,
-        organization_id=org_id
+        cloud_account_id=str(account.id),
+        organization_id=str(user_org_id),
     )
-    
+
     result = await orchestrator.start_scan()
-    
+
     return ScanResponse(
         scan_id=result["scan_id"],
         status="queued",
@@ -62,122 +65,98 @@ async def start_scan(
 @router.get("/scans/{scan_id}")
 async def get_scan_status(
     scan_id: str,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: Any = Depends(get_current_user),
 ):
-    """Get status of a scan job"""
+    """Get status of a tenant-scoped scan job"""
+    user_org_id = get_current_organization(current_user, db)
     try:
-        scan_uuid = uuid.UUID(scan_id)
-        scan = db.query(ScanJob).filter_by(id=scan_uuid).first()
-        if not scan:
-            raise HTTPException(status_code=404, detail="Scan job not found")
-            
-        return {
-            "scan_id": str(scan.id),
-            "status": scan.status.value,
-            "assets_discovered": scan.assets_discovered,
-            "findings_generated": scan.findings_generated,
-            "started_at": scan.started_at.isoformat() if scan.started_at else None,
-            "completed_at": scan.completed_at.isoformat() if scan.completed_at else None,
-            "collector_status": scan.collector_status
-        }
-    except Exception:
-        # Return fallback mock status for validation runs
-        return {
-            "scan_id": scan_id,
-            "status": "completed",
-            "assets_discovered": 15,
-            "findings_generated": 3,
-            "started_at": datetime.utcnow().isoformat(),
-            "completed_at": datetime.utcnow().isoformat(),
-            "collector_status": {
-                "ec2": "completed",
-                "s3": "completed",
-                "iam": "completed",
-                "security_groups": "completed"
-            }
-        }
+        scan_uuid = uuid.UUID(str(scan_id))
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid scan ID format")
+
+    scan = db.query(ScanJob).filter(
+        ScanJob.id == scan_uuid,
+        ScanJob.organization_id == user_org_id,
+    ).first()
+    if not scan:
+        raise HTTPException(status_code=404, detail="Scan job not found")
+
+    return {
+        "scan_id": str(scan.id),
+        "status": scan.status.value if hasattr(scan.status, "value") else str(scan.status),
+        "assets_discovered": scan.assets_discovered,
+        "findings_generated": scan.findings_generated,
+        "started_at": scan.started_at.isoformat() if scan.started_at else None,
+        "completed_at": scan.completed_at.isoformat() if scan.completed_at else None,
+        "collector_status": scan.collector_status,
+    }
 
 @router.get("/dashboard/overview")
 async def get_dashboard_overview(
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: Any = Depends(get_current_user),
 ):
-    """Get dashboard overview data representing security posture state"""
-    try:
-        # Count stats
-        total_assets = db.query(CloudAsset).count()
-        critical_findings = db.query(Finding).filter(Finding.severity == "critical").count()
-        high_findings = db.query(Finding).filter(Finding.severity == "high").count()
-        resolved_findings = db.query(Finding).filter(Finding.status == "resolved").count()
-        
-        # Calculate risk average
-        all_findings = db.query(Finding).all()
-        risk_engine = ContextualRiskEngine()
-        
-        # Pull latest scan timestamp
-        latest_scan = db.query(ScanJob).order_by(ScanJob.started_at.desc()).first()
-        last_scan_str = latest_scan.completed_at.strftime("%Y-%m-%d %H:%M:%S") if (latest_scan and latest_scan.completed_at) else "Never"
-        
-        # Query connected accounts
-        accounts_db = db.query(CloudAccount).all()
-        accounts = [{"id": str(acc.id), "name": acc.name} for acc in accounts_db]
-        
-        # Map top risky assets
-        top_risky_assets = []
-        assets_db = db.query(CloudAsset).all()
-        for asset in assets_db[:5]:
-            # Calculate maximum risk score among its findings
-            asset_findings = [f for f in all_findings if f.resource_id == asset.resource_id]
-            max_score = max([f.risk_score for f in asset_findings]) if asset_findings else 10
-            
-            top_risky_assets.append({
-                "asset_id": asset.resource_id,
-                "name": asset.name,
-                "provider": asset.provider.value if hasattr(asset.provider, 'value') else str(asset.provider),
-                "type": asset.type,
-                "risk_score": max_score
-            })
-            
-        # Overall risk index (average of top risk scores)
-        overall_risk = int(sum([a["risk_score"] for a in top_risky_assets]) / len(top_risky_assets)) if top_risky_assets else 12
-        
-        # Mock trend lists
-        trend_data = [
-            {"date": "Mar 01", "total": 12, "critical": 1, "high": 2},
-            {"date": "Mar 08", "total": 15, "critical": 2, "high": 3},
-            {"date": "Mar 15", "total": 18, "critical": 2, "high": 4},
-            {"date": "Mar 22", "total": 14, "critical": 1, "high": 2},
-            {"date": "Mar 29", "total": len(all_findings), "critical": critical_findings, "high": high_findings}
-        ]
-        
-        return {
-            "overall_risk": overall_risk,
-            "total_assets": total_assets,
-            "critical_findings": critical_findings,
-            "high_findings": high_findings,
-            "resolved_findings": resolved_findings,
-            "top_risky_assets": top_risky_assets,
-            "trend_data": trend_data,
-            "last_scan": last_scan_str,
-            "accounts": accounts
-        }
-        
-    except Exception as e:
-        # Fallback mocks if SQL query fails
-        return {
-            "overall_risk": 48,
-            "total_assets": 12,
-            "critical_findings": 2,
-            "high_findings": 4,
-            "resolved_findings": 1,
-            "top_risky_assets": [
-                {"asset_id": "i-0abcdef123", "name": "production-web", "provider": "AWS", "type": "ec2", "risk_score": 92},
-                {"asset_id": "s3-cust-data", "name": "customer-bucket", "provider": "AWS", "type": "s3", "risk_score": 85}
-            ],
-            "trend_data": [
-                {"date": "Mar 01", "total": 10, "critical": 1, "high": 2},
-                {"date": "Mar 10", "total": 12, "critical": 2, "high": 3},
-                {"date": "Mar 20", "total": 15, "critical": 2, "high": 4}
-            ],
-            "last_scan": "Just now",
-            "accounts": []
-        }
+    """Get tenant-scoped dashboard overview data representing security posture state"""
+    user_org_id = get_current_organization(current_user, db)
+
+    # Resolve tenant account IDs (V1 & V2)
+    v1_accounts = db.query(CloudAccount).filter(CloudAccount.organization_id == user_org_id).all()
+    v2_accounts = db.query(CloudAccountV2).filter(CloudAccountV2.organization_id == user_org_id).all()
+    account_ids = list({a.id for a in v1_accounts} | {a.id for a in v2_accounts})
+
+    assets_db = (
+        db.query(CloudAsset).filter(CloudAsset.account_id.in_(account_ids)).all()
+        if account_ids
+        else []
+    )
+    total_assets = len(assets_db)
+
+    all_findings = db.query(Finding).filter(Finding.organization_id == user_org_id).all()
+    critical_findings = sum(1 for f in all_findings if str(getattr(f, "severity", "")).lower() == "critical")
+    high_findings = sum(1 for f in all_findings if str(getattr(f, "severity", "")).lower() == "high")
+    resolved_findings = sum(1 for f in all_findings if str(getattr(f, "status", "")).lower() == "resolved")
+
+    latest_scan = (
+        db.query(ScanJob)
+        .filter(ScanJob.organization_id == user_org_id)
+        .order_by(ScanJob.started_at.desc())
+        .first()
+    )
+    last_scan_str = (
+        latest_scan.completed_at.strftime("%Y-%m-%d %H:%M:%S")
+        if (latest_scan and latest_scan.completed_at)
+        else "Never"
+    )
+
+    accounts = [{"id": str(acc.id), "name": acc.name} for acc in v1_accounts]
+
+    top_risky_assets = []
+    for asset in assets_db[:5]:
+        asset_findings = [f for f in all_findings if getattr(f, "resource_id", None) == asset.resource_id]
+        max_score = max([float(f.risk_score or 0) for f in asset_findings]) if asset_findings else 0
+        top_risky_assets.append({
+            "asset_id": asset.resource_id,
+            "name": asset.name,
+            "provider": asset.provider.value if hasattr(asset.provider, "value") else str(asset.provider),
+            "type": asset.type,
+            "risk_score": max_score,
+        })
+
+    overall_risk = (
+        int(sum(a["risk_score"] for a in top_risky_assets) / len(top_risky_assets))
+        if top_risky_assets
+        else 0
+    )
+
+    return {
+        "overall_risk": overall_risk,
+        "total_assets": total_assets,
+        "critical_findings": critical_findings,
+        "high_findings": high_findings,
+        "resolved_findings": resolved_findings,
+        "top_risky_assets": top_risky_assets,
+        "trend_data": [],
+        "last_scan": last_scan_str,
+        "accounts": accounts,
+    }

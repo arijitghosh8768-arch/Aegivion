@@ -355,14 +355,19 @@ function ProfileSection() {
 function OrganizationSection() {
   const org = useAppStore((s) => s.org);
   const setOrg = useAppStore((s) => s.setOrg);
+  const orgId = useAppStore((s) => s.user?.organization_id);
   const [draft, setDraft] = useState(org);
   const [saving, setSaving] = useState(false);
   const dirty = JSON.stringify(draft) !== JSON.stringify(org);
 
   const save = async () => {
+    if (!orgId) {
+      toast("error", "Missing organization ID", "Please sign in again to load your organization.");
+      return;
+    }
     setSaving(true);
     try {
-      const res = await fetchApi("/v1/orgs/org-1/settings", {
+      const res = await fetchApi(`/v1/orgs/${orgId}/settings`, {
         method: "PATCH",
         body: JSON.stringify({
           security_policy: {
@@ -459,10 +464,16 @@ function NotificationsSection() {
     { key: "browserNotifications", label: "Browser notifications", desc: "In-app toast alerts while working" },
   ];
 
+  const orgId = useAppStore((s) => s.user?.organization_id);
+
   const save = async () => {
+    if (!orgId) {
+      toast("error", "Missing organization ID", "Please sign in again to load your organization.");
+      return;
+    }
     setSaving(true);
     try {
-      const res = await fetchApi("/v1/orgs/org-1/settings", {
+      const res = await fetchApi(`/v1/orgs/${orgId}/settings`, {
         method: "PATCH",
         body: JSON.stringify({
           notification_preferences: draft,

@@ -17,6 +17,7 @@ export interface AppUser {
   email: string;
   role: string;
   company: string;
+  organization_id?: string;
   username: string;
   avatar: string; // data URL or empty
   phone: string;
@@ -160,7 +161,13 @@ export const useAppStore = create<AppState>()(
     (set, get) => ({
       user: null,
       login: (user) => set({ user: { ...DEFAULT_PROFILE, ...user } }),
-      logout: () => set({ user: null }),
+      logout: () => {
+        if (typeof window !== "undefined") {
+          localStorage.removeItem("aegivion_token");
+          localStorage.removeItem("aegivion_refresh_token");
+        }
+        set({ user: null });
+      },
       updateUser: (patch) => {
         const current = get().user ?? DEFAULT_PROFILE;
         set({ user: { ...current, ...patch } });
@@ -200,21 +207,19 @@ export const useAppStore = create<AppState>()(
       org: DEFAULT_ORG,
       setOrg: (patch) => set((s) => ({ org: { ...s.org, ...patch } })),
       fetchOrgSettings: async (orgId) => {
+        if (!orgId || orgId === "org-1") return;
         try {
-          const baseUrl = process.env.NEXT_PUBLIC_API_URL || "https://aegivion.onrender.com";
-          const res = await fetch(`${baseUrl}/api/v1/orgs/${orgId}/settings`);
-          if (res.ok) {
-            const json = await res.json();
-            if (json.success && json.data) {
-              set((s) => ({
-                org: {
-                  ...s.org,
-                  requireExceptionApproval: json.data.security_policy?.require_exception_approval ?? s.org.requireExceptionApproval,
-                  autoSuppressNonProd: json.data.security_policy?.auto_suppress_non_prod ?? s.org.autoSuppressNonProd,
-                },
-                connectedClouds: json.data.enabled_cloud_providers || ["aws"],
-              }));
-            }
+          const { fetchApi } = await import("@/lib/api-client");
+          const json = await fetchApi<{ success?: boolean; data?: any }>(`/v1/orgs/${orgId}/settings`);
+          if (json && json.success && json.data) {
+            set((s) => ({
+              org: {
+                ...s.org,
+                requireExceptionApproval: json.data.security_policy?.require_exception_approval ?? s.org.requireExceptionApproval,
+                autoSuppressNonProd: json.data.security_policy?.auto_suppress_non_prod ?? s.org.autoSuppressNonProd,
+              },
+              connectedClouds: json.data.enabled_cloud_providers || ["aws"],
+            }));
           }
         } catch (e) {
           console.error("Failed to fetch org settings", e);

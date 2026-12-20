@@ -35,12 +35,13 @@ export default function TeamPage() {
       if (isSuperAdmin) {
         fetchOrgs();
       }
-      // If target org hasn't been set yet, use user's company/org ID
-      if (!targetOrg && user.company) {
-        setTargetOrg(user.company);
+      const userOrgId = user.organization_id;
+      // If target org hasn't been set yet, use user's real organization UUID
+      if (!targetOrg && userOrgId) {
+        setTargetOrg(userOrgId);
       }
       
-      const orgToFetch = targetOrg || user.company;
+      const orgToFetch = targetOrg || userOrgId;
       if (orgToFetch) {
         fetchInvites(orgToFetch);
       } else {
@@ -79,7 +80,7 @@ export default function TeamPage() {
     e.preventDefault();
     if (!email) return;
     
-    const orgId = targetOrg || user?.company;
+    const orgId = targetOrg || user?.organization_id;
     if (!orgId) return;
 
     setInviting(true);
@@ -107,7 +108,7 @@ export default function TeamPage() {
         method: "DELETE",
       });
       if (res) {
-        fetchInvites(targetOrg || user?.company || "");
+        fetchInvites(targetOrg || user?.organization_id || "");
       }
     } catch (e) {
       console.error(e);
@@ -154,10 +155,10 @@ export default function TeamPage() {
                   {orgs.map(org => (
                     <option key={org.id} value={org.id}>{org.name}</option>
                   ))}
-                  {user.company && !orgs.find(o => o.id === user.company) && (
-                    <option value={user.company}>My Organization</option>
+                  {user.organization_id && !orgs.find(o => o.id === user.organization_id) && (
+                    <option value={user.organization_id}>My Organization</option>
                   )}
-                  {!targetOrg && !user.company && (
+                  {!targetOrg && !user.organization_id && (
                     <option value="" disabled>Select an Organization</option>
                   )}
                 </select>

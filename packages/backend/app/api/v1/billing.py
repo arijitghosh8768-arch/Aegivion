@@ -6,6 +6,7 @@ from typing import Dict, Any, Optional
 from app.database import get_db
 from app.core.security import get_current_user
 from app.core.tenant import get_current_organization
+from app.api.deps import require_permission, log_audit_action
 from app.models.organization import Organization, SubscriptionPlan
 from app.models.cloud import CloudAccount
 from app.models.finding import Finding
@@ -81,16 +82,18 @@ def get_usage_and_limits(
         }
     }
 
-@router.post("/upgrade")
+@router.post("/upgrade", dependencies=[Depends(require_permission("manage_billing"))])
 def upgrade_subscription_tier(
     payload: UpgradeRequest,
     db: Session = Depends(get_db),
     current_user: Any = Depends(get_current_user)
 ):
-    """Upgrade or switch organization subscription tier."""
-    user_org_id = current_user.get("organization_id") if isinstance(current_user, dict) else getattr(current_user, "organization_id", None)
-    if not user_org_id:
-        user_org_id = get_current_organization(current_user, db)
+    """
+    Upgrade or switch organization subscription tier.
+    Requires `manage_billing` permission. No external payment gateway is configured,
+    so tier changes operate under an explicit admin-only policy and are audit-logged.
+    """
+    user_org_id = get_current_organization(current_user, db)
 
     target_tier = payload.tier.lower().strip()
     if target_tier not in PLAN_LIMITS:
@@ -103,14 +106,29 @@ def upgrade_subscription_tier(
     if not org:
         raise HTTPException(status_code=404, detail="Organization not found")
 
+    old_tier = org.subscription_plan
     org.subscription_plan = target_tier
     db.add(org)
     db.commit()
     db.refresh(org)
 
+    actor_id = (
+        str(current_user.get("id") or current_user.get("user_id") or "system")
+        if isinstance(current_user, dict)
+        else str(getattr(current_user, "id", "system"))
+    )
+    log_audit_action(
+        "upgrade_subscription",
+        "organization",
+        str(user_org_id),
+        actor_id,
+        str(user_org_id),
+        {"old_tier": old_tier, "new_tier": target_tier, "policy": "admin_demo_mode"},
+    )
+
     return {
         "success": True,
-        "message": f"Successfully updated subscription to {target_tier.capitalize()}",
+        "message": f"Successfully updated subscription to {target_tier.capitalize()} (admin policy; no payment processed)",
         "subscription_plan": org.subscription_plan,
         "plan_details": PLAN_LIMITS[target_tier]
     }

@@ -71,6 +71,7 @@ export default function SignupPage() {
         email: data.user.email,
         role: data.user.role || "organization_admin",
         company: data.user.organization_name || orgName,
+        organization_id: data.user.organization_id,
       });
 
       // Redirect to onboarding or main dashboard

@@ -51,13 +51,11 @@ export default function LoginPage() {
           name: data.user.name || "Employee",
           email: data.user.email,
           role: data.user.role,
-          company: data.user.organization_id,
+          company: data.user.organization_name || data.user.organization_id,
+          organization_id: data.user.organization_id,
         });
         
         localStorage.setItem("aegivion_token", data.token);
-      if (data.refresh_token) {
-        localStorage.setItem("aegivion_refresh_token", data.refresh_token);
-      }
         if (data.refresh_token) {
           localStorage.setItem("aegivion_refresh_token", data.refresh_token);
         }
@@ -107,7 +105,8 @@ export default function LoginPage() {
         name: data.user.name || "Admin User",
         email: data.user.email,
         role: data.user.role,
-        company: data.user.organization_id,
+        company: data.user.organization_name || data.user.organization_id,
+        organization_id: data.user.organization_id,
       });
       
       localStorage.setItem("aegivion_token", data.token);

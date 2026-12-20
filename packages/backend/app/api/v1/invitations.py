@@ -43,7 +43,7 @@ def _resolve_role_id(db: Session, role_input: str) -> uuid.UUID:
         db.refresh(role_record)
     return role_record.id
 
-@router.get("/orgs/{org_id}/invitations")
+@router.get("/orgs/{org_id}/invitations", dependencies=[Depends(require_permission("manage_users"))])
 def list_invitations(
     org_id: str,
     db: Session = Depends(get_db),

@@ -16,6 +16,7 @@ import {
   Settings,
   CheckCheck,
 } from "lucide-react";
+import { useQueryClient } from "@tanstack/react-query";
 import { useAppStore } from "@/lib/store";
 import { cn } from "@/lib/utils";
 import {
@@ -37,6 +38,7 @@ export function Topbar({ onOpenMobile }: { onOpenMobile: () => void }) {
     return () => clearTimeout(t);
   }, []);
 
+  const queryClient = useQueryClient();
   const { user, logout, workspaceId, workspaces, setWorkspace, notifications, markAllRead, markRead, setCommandOpen, appearance, setAppearance } =
     useAppStore();
   const unread = notifications.filter((n) => !n.read).length;
@@ -195,6 +197,7 @@ export function Topbar({ onOpenMobile }: { onOpenMobile: () => void }) {
           <DropdownMenuSeparator />
           <DropdownMenuItem
             onClick={() => {
+              queryClient.clear();
               logout();
               router.push("/login");
             }}

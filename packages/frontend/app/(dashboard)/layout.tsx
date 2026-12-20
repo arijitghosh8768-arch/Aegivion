@@ -31,8 +31,9 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
       if ((pathname.startsWith("/settings") || pathname === "/cloud-accounts") && !isAdmin) {
         router.replace("/");
       }
-      // Assuming user has a default org_id "org-1" for demo purposes
-      fetchOrgSettings("org-1");
+      if (user.organization_id) {
+        fetchOrgSettings(user.organization_id);
+      }
     }
   }, [hydrated, user, router, pathname, fetchOrgSettings]);
 
