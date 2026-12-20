@@ -55,6 +55,7 @@ class RuleExecutor:
         type_aliases = {
             'ec2': 'ec2_instance',
             's3': 's3_bucket',
+            'securitygroup': 'security_group',
             'security_groups': 'security_group',
             'iam': 'iam_user',
         }
@@ -120,8 +121,15 @@ class RuleExecutor:
     
     def _evaluate_network_exposure(self, condition: Condition, asset: Dict) -> bool:
         """Evaluate network exposure condition"""
+        raw_type = str(asset.get('type') or '').lower()
+        norm_type = {
+            'securitygroup': 'security_group',
+            'security_groups': 'security_group',
+            'ec2': 'ec2_instance',
+        }.get(raw_type, raw_type)
+
         # For security groups, check if any service matches
-        if asset.get('type') == 'security_group':
+        if norm_type == 'security_group':
             exposed_services = asset.get('configuration', {}).get('exposed_services', [])
             if isinstance(condition.value, dict):
                 # Check if service matches all criteria in the condition value dict
@@ -131,7 +139,7 @@ class RuleExecutor:
             return False
         
         # For EC2, check if it's public and has public SG
-        if asset.get('type') == 'ec2_instance':
+        if norm_type == 'ec2_instance':
             has_public_ip = asset.get('configuration', {}).get('has_public_ip', False)
             has_public_sg = asset.get('configuration', {}).get('has_public_sg', False)
             

@@ -43,7 +43,7 @@ def _normalize_asset_category(raw_type: Optional[str]) -> Optional[str]:
         t = t[4:]
     if t in ("s3", "s3_bucket"):
         return "s3"
-    if t in ("security_group", "security_groups"):
+    if t in ("security_group", "security_groups", "securitygroup"):
         return "security_group"
     if t in ("iam", "iam_user", "iam_role"):
         return "iam"

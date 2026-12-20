@@ -323,7 +323,10 @@ class AWSCloudSync:
     def _normalize(self, raw_resource: Dict[str, Any], resource_type: str) -> Dict[str, Any]:
         """Converts AWS-specific shapes into the standard Aegivion CloudAsset & cross-cloud schema."""
         if "asset_id" in raw_resource:
-            prefixed_type = raw_resource.get("resource_type") or f"aws_{str(resource_type).lower()}"
+            norm_type = str(resource_type).lower()
+            if norm_type in ("securitygroup", "security_groups"):
+                norm_type = "security_group"
+            prefixed_type = raw_resource.get("resource_type") or f"aws_{norm_type}"
             if not str(prefixed_type).startswith("aws_"):
                 prefixed_type = f"aws_{str(prefixed_type).lower()}"
             region = raw_resource.get("region") or self.region
@@ -336,7 +339,7 @@ class AWSCloudSync:
                 "provider": "AWS",
                 "resource_id": raw_resource["asset_id"],
                 "provider_resource_id": raw_resource["asset_id"],
-                "type": str(resource_type).lower(),
+                "type": norm_type,
                 "resource_type": prefixed_type,
                 "name": name,
                 "region": region,

@@ -29,6 +29,8 @@ class NetworkRule:
 
 class SecurityGroupCollector(BaseCollector):
     """Enhanced Security Group collector with IPv6 support"""
+
+    resource_type = "security_group"
     
     def __init__(self, session, region: str):
         super().__init__(session, region)
@@ -184,14 +186,34 @@ class SecurityGroupCollector(BaseCollector):
         }
         
         exposed = []
+        seen_ports = set()
         for rule in rules:
-            if rule.is_public and rule.protocol == 'tcp':
-                port = rule.to_port
-                if port in service_map:
-                    exposed.append({
-                        'port': port,
-                        'service': service_map[port]['name'],
-                        'severity': service_map[port]['severity']
-                    })
+            if not rule.is_public or rule.direction != 'ingress':
+                continue
+            protocol = str(rule.protocol).lower()
+            if protocol == '-1':
+                matching_ports = list(service_map.keys())
+            elif protocol == 'tcp':
+                if rule.from_port is not None and rule.to_port is not None:
+                    matching_ports = [
+                        p for p in service_map
+                        if rule.from_port <= p <= rule.to_port
+                    ]
+                elif rule.to_port in service_map:
+                    matching_ports = [rule.to_port]
+                else:
+                    matching_ports = []
+            else:
+                matching_ports = []
+
+            for port in matching_ports:
+                if port in seen_ports:
+                    continue
+                seen_ports.add(port)
+                exposed.append({
+                    'port': port,
+                    'service': service_map[port]['name'],
+                    'severity': service_map[port]['severity']
+                })
         
         return exposed
