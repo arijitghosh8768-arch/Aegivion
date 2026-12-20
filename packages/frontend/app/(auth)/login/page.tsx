@@ -1,10 +1,9 @@
 "use client";
 
 import { useState } from "react";
-import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useGoogleLogin } from "@react-oauth/google";
-import { Eye, EyeOff, Loader2, ArrowLeft, Shield, CheckCircle2, AlertCircle, Info } from "lucide-react";
+import { Eye, EyeOff, Loader2, Shield, CheckCircle2, AlertCircle, Info } from "lucide-react";
 import { useAppStore } from "@/lib/store";
 
 export default function LoginPage() {
@@ -137,10 +136,6 @@ export default function LoginPage() {
   return (
     <div className="min-h-screen flex items-center justify-center bg-slate-50 p-5 font-sans">
       <div className="w-full max-w-[480px] bg-white rounded-2xl p-10 shadow-[0_10px_40px_rgba(0,0,0,0.08)] relative">
-        <Link href="/" className="absolute top-6 right-6 flex items-center gap-1.5 text-[13px] text-slate-500 hover:text-indigo-500 transition-colors">
-          <ArrowLeft className="w-3.5 h-3.5" /> Back to app
-        </Link>
-
         <div className="text-center mb-7">
           <div className="w-14 h-14 bg-gradient-to-br from-indigo-500 to-purple-400 rounded-2xl flex items-center justify-center mx-auto mb-5 shadow-[0_8px_24px_rgba(99,102,241,0.25)]">
             <Shield className="w-7 h-7 text-white" strokeWidth={2.5} />

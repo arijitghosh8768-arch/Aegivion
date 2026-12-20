@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { Shield, ArrowLeft } from "lucide-react";
+import { Shield } from "lucide-react";
 import { AuthBackground } from "@/components/auth/auth-background";
 
 export default function AuthLayout({ children }: { children: React.ReactNode }) {
@@ -16,12 +16,6 @@ export default function AuthLayout({ children }: { children: React.ReactNode }) 
           <span className="text-[16px] font-bold tracking-tight">
             Aegivion<span className="text-gradient">.</span>
           </span>
-        </Link>
-        <Link
-          href="/"
-          className="flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[12px] font-medium text-muted-foreground transition hover:bg-muted hover:text-foreground"
-        >
-          <ArrowLeft className="h-3.5 w-3.5" /> Back to app
         </Link>
       </header>
       <main className="relative z-10 flex flex-1 items-center justify-center px-4 py-10">{children}</main>
