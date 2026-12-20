@@ -50,6 +50,7 @@ class AWSCloudSync:
         self.last_error: Optional[str] = None
         self.last_error_code: Optional[str] = None
         self.last_assets_discovered: int = 0
+        self.last_normalized_assets: List[Dict[str, Any]] = []
         self.per_service_counts: Dict[str, int] = {}
         self.verified_identity: Optional[Dict[str, Any]] = None
 
@@ -255,6 +256,7 @@ class AWSCloudSync:
 
             persisted_count = self._persist_assets(all_normalized)
             self._sync_digital_twin(all_normalized)
+            self.last_normalized_assets = all_normalized
             self.last_assets_discovered = total_assets
 
             logger.info(

@@ -47,22 +47,28 @@ class RuleExecutor:
     
     def _applies_to_asset(self, rule: RuleSchema, asset: Dict) -> bool:
         """Check if rule applies to asset type"""
-        if asset.get('provider') != rule.provider:
+        if str(asset.get('provider', '')).lower() != str(rule.provider).lower():
             return False
         
+        asset_type = str(asset.get('type') or '').lower()
+        rule_type = str(rule.resource_type or '').lower()
+        type_aliases = {
+            'ec2': 'ec2_instance',
+            's3': 's3_bucket',
+            'security_groups': 'security_group',
+            'iam': 'iam_user',
+        }
+        norm_asset_type = type_aliases.get(asset_type, asset_type)
+        norm_rule_type = type_aliases.get(rule_type, rule_type)
+
         # Support multiple resource types (e.g., SG rule applied to EC2)
-        if rule.resource_type == 'ec2_instance':
+        if norm_rule_type == 'ec2_instance':
             # If rule is for EC2, check if asset is EC2 with SG relationship
-            if asset.get('type') == 'ec2_instance':
+            if norm_asset_type == 'ec2_instance':
                 return self._check_ec2_sg_correlation(rule, asset)
             return False
         
-        # Direct resource type match with S3 type normalization
-        asset_type = asset.get('type')
-        rule_type = rule.resource_type
-        if (asset_type == 's3' and rule_type == 's3_bucket') or (asset_type == 's3_bucket' and rule_type == 's3'):
-            return True
-        return asset_type == rule_type
+        return norm_asset_type == norm_rule_type
     
     def _check_ec2_sg_correlation(self, rule: RuleSchema, asset: Dict) -> bool:
         """Check if EC2 instance has correlated security group"""

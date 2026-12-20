@@ -86,8 +86,8 @@ class CorrelationEngine:
         correlations = []
         
         # Find findings by type
-        sg_findings = self._find_findings_by_rule(['AWS-SG-001', 'AWS-SG-002'])
-        ec2_findings = self._find_findings_by_rule(['AWS-SG-007'])
+        sg_findings = self._find_findings_by_rule(['AWS-SG-001', 'AWS-SG-002', 'rule-ssh-open'])
+        ec2_findings = self._find_findings_by_rule(['AWS-SG-007', 'rule-ssh-open'])
         
         # Correlate public EC2 + public SG
         for ec2_finding in ec2_findings:
@@ -124,7 +124,7 @@ class CorrelationEngine:
         correlations = []
         
         # Find IAM findings
-        privileged_no_mfa = self._find_findings_by_rule(['AWS-IAM-007'])
+        privileged_no_mfa = self._find_findings_by_rule(['AWS-IAM-007', 'AWS-IAM-001', 'rule-iam-admin-mfa'])
         
         # Correlate privileged user without MFA
         for finding in privileged_no_mfa:
@@ -154,7 +154,7 @@ class CorrelationEngine:
         correlations = []
         
         # Find public EC2 with privileged role
-        ec2_findings = self._find_findings_by_rule(['AWS-SG-007'])
+        ec2_findings = self._find_findings_by_rule(['AWS-SG-007', 'rule-ssh-open'])
         
         for ec2_finding in ec2_findings:
             ec2_id = ec2_finding['asset_id']
@@ -202,7 +202,7 @@ class CorrelationEngine:
         correlations = []
         
         # Find S3 findings
-        public_buckets = self._find_findings_by_rule(['AWS-S3-001'])
+        public_buckets = self._find_findings_by_rule(['AWS-S3-001', 'rule-s3-public'])
         weak_pab = self._find_findings_by_rule(['AWS-S3-002'])
         
         # Correlate public bucket with weak PAB

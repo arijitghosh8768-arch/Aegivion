@@ -207,10 +207,6 @@ def update_finding_status(finding_id: str, request: StatusUpdate, db: Session = 
     if not f:
         raise HTTPException(status_code=404, detail="Finding not found or not authorized")
 
-    log_audit_action("add_note", "finding", finding_id, str(current_user.get("id", "system")), str(user_org_id), {})
-
-    log_audit_action("assign_finding", "finding", finding_id, str(current_user.get("id", "system")), str(user_org_id), {"assigned_to": request.user_id})
-
     log_audit_action("update_status", "finding", finding_id, str(current_user.get("id", "system")), str(user_org_id), {"status": request.status})
 
         
@@ -472,19 +468,20 @@ logger = structlog.get_logger(__name__)
 @router.post("/scan", dependencies=[Depends(require_permission("manage_findings"))])
 @limiter.limit("2/minute")
 def trigger_cloud_scan(request: Request, db: Session = Depends(get_db), current_user: Dict[str, Any] = Depends(get_current_user)):
-    user_org_id = current_user.get("organization_id") if isinstance(current_user, dict) else getattr(current_user, "organization_id", None)
+    user_org_id = get_current_organization(current_user, db)
     log_audit_action("trigger_scan", "cloud", "all", str(current_user.get("id", "system")), str(user_org_id), {})
     
     scans_total.inc()
     logger.info("cloud_scan_triggered", user_id=str(current_user.get("id", "system")), org_id=str(user_org_id))
 
     try:
-        scan_res = run_cloud_scan(db)
+        scan_res = run_cloud_scan(db, organization_id=str(user_org_id))
         logger.info("cloud_scan_successful", scan_res=scan_res)
-        return {"success": True, "data": scan_res}
+        return {"success": scan_res.get("success", True), "data": scan_res}
     except Exception as e:
         logger.error("cloud_scan_failed", error=str(e), exc_info=True)
-        import traceback
-        traceback.print_exc()
-        raise HTTPException(status_code=500, detail=f"Cloud scan execution failed: {str(e)}")
+        raise HTTPException(
+            status_code=500,
+            detail="Cloud scan execution failed. Please check server logs or try again.",
+        )
 

@@ -2,11 +2,12 @@ import os
 import yaml
 import uuid
 import logging
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Optional, Set
 from datetime import datetime, timezone
 from sqlalchemy.orm import Session
 from app.models.compliance import ComplianceControlResult, ComplianceStatus
 from app.models.finding import Finding
+from app.repositories.asset_repository import AssetRepository
 
 logger = logging.getLogger(__name__)
 
@@ -34,23 +35,74 @@ def load_compliance_mappings(filepath: Optional[str] = None) -> Dict[str, Dict[s
         logger.error(f"Failed to load compliance mappings from {path}: {e}")
         return {}
 
+def _normalize_asset_category(raw_type: Optional[str]) -> Optional[str]:
+    if not raw_type:
+        return None
+    t = str(raw_type).lower().strip()
+    if t.startswith("aws_"):
+        t = t[4:]
+    if t in ("s3", "s3_bucket"):
+        return "s3"
+    if t in ("security_group", "security_groups"):
+        return "security_group"
+    if t in ("iam", "iam_user", "iam_role"):
+        return "iam"
+    if t in ("rds", "rds_instance"):
+        return "rds"
+    if t in ("ec2", "ec2_instance"):
+        return "ec2"
+    return t
+
+
+def _required_categories_for_rules(rule_ids: List[str]) -> Set[str]:
+    cats: Set[str] = set()
+    for rid in rule_ids:
+        upper = str(rid).upper()
+        if upper.startswith("AWS-S3-") or "S3" in upper:
+            cats.add("s3")
+        elif upper.startswith("AWS-SG-") or "SSH" in upper or "RDP" in upper:
+            cats.add("security_group")
+        elif upper.startswith("AWS-IAM-") or "IAM" in upper:
+            cats.add("iam")
+        elif upper.startswith("AWS-RDS-") or "RDS" in upper:
+            cats.add("rds")
+        elif upper.startswith("AWS-EC2-") or "EC2" in upper:
+            cats.add("ec2")
+    return cats
+
+
 def sync_compliance_from_findings(
     db: Session,
     organization_id: str,
     cloud_account_id: Optional[str] = None,
     scan_id: Optional[str] = None,
-    mappings_file: Optional[str] = None
+    mappings_file: Optional[str] = None,
+    evaluated_resource_types: Optional[Set[str]] = None,
 ) -> int:
     """
-    Sync compliance controls from active findings for an organization.
-    - Each mapped control is evaluated against current open findings.
+    Sync compliance controls from active findings and evaluated assets for an organization.
     - If any finding matching the control is OPEN, status is FAIL.
-    - If all matching findings are RESOLVED (or no findings exist), status is PASS.
-    - Upserts records into the PostgreSQL compliance_results table.
+    - If no open finding exists AND the required resource type was evaluated (via persisted
+      CloudAsset, evaluated_resource_types, or prior/resolved Findings), status is PASS.
+    - If the required resource type was NOT evaluated, status is NOT_ASSESSED.
     """
     mappings = load_compliance_mappings(mappings_file)
     if not mappings:
         return 0
+
+    evaluated_categories: Set[str] = set()
+    for rt in evaluated_resource_types or set():
+        cat = _normalize_asset_category(rt)
+        if cat:
+            evaluated_categories.add(cat)
+    try:
+        org_assets = AssetRepository(db).get_by_organization(organization_id)
+        for asset in org_assets:
+            cat = _normalize_asset_category(getattr(asset, "type", None))
+            if cat:
+                evaluated_categories.add(cat)
+    except Exception:
+        pass
 
     now_utc = datetime.now(timezone.utc)
     updated_or_created = 0
@@ -97,7 +149,11 @@ def sync_compliance_from_findings(
             finding_refs = [str(f.id) for f in open_findings]
             evidence_refs = [f.fingerprint for f in open_findings if f.fingerprint]
         else:
-            new_status = ComplianceStatus.PASS.value
+            required_cats = _required_categories_for_rules(rule_ids)
+            was_evaluated = bool(findings) or (
+                bool(required_cats) and bool(required_cats & evaluated_categories)
+            )
+            new_status = ComplianceStatus.PASS.value if was_evaluated else ComplianceStatus.NOT_ASSESSED.value
             affected_resources = []
             finding_refs = []
             evidence_refs = []

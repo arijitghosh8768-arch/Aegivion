@@ -95,12 +95,12 @@ export default function DetectionEnginePage() {
 
   const updateMutation = useMutation({
     mutationFn: ({ id, status }: { id: string; status: FindingStatus }) =>
-      fetchApi(`/v1/findings/${id}`, { method: "PATCH", body: JSON.stringify({ status }) }),
+      fetchApi(`/v1/findings/${id}/status`, { method: "PATCH", body: JSON.stringify({ status }) }),
     onSuccess: () => invalidateAllCloudQueries(queryClient),
   });
 
   const scanMutation = useMutation({
-    mutationFn: () => fetchApi("/v1/findings/scan", { method: "POST" }),
+    mutationFn: () => fetchApi<{ success: boolean; data?: Record<string, any> }>("/v1/findings/scan", { method: "POST" }),
     onSuccess: () => invalidateAllCloudQueries(queryClient),
   });
 
@@ -151,6 +151,28 @@ export default function DetectionEnginePage() {
           </motion.div>
         ))}
       </div>
+
+      {(scanMutation.isError || updateMutation.isError) && (
+        <div className="mb-4 rounded-xl border border-destructive/30 bg-destructive/5 px-4 py-3 text-sm text-destructive">
+          {scanMutation.isError
+            ? `Scan failed: ${(scanMutation.error as Error)?.message || "Unable to execute cloud scan."}`
+            : `Status update failed: ${(updateMutation.error as Error)?.message || "Unable to update finding status."}`}
+        </div>
+      )}
+
+      {scanMutation.isSuccess && scanMutation.data?.data && (
+        <div className="mb-4 rounded-xl border border-border bg-card px-4 py-2.5 text-xs text-muted-foreground">
+          {scanMutation.data.data.detection_status === "rules_not_executed"
+            ? `Detection rules were not executed (${scanMutation.data.data.reason || "no active account/assets"}).`
+            : scanMutation.data.data.detection_status === "rules_executed_zero_matches"
+            ? `Executed ${scanMutation.data.data.rules_executed} rules across ${scanMutation.data.data.scanned_assets_count} assets: 0 matches.`
+            : scanMutation.data.data.detection_status === "partial_persistence_failure"
+            ? `Partial persistence failure: ${scanMutation.data.data.findings_persisted ?? 0} findings persisted, but one or more failed.`
+            : scanMutation.data.data.detection_status === "findings_persistence_failed"
+            ? "Detection rules matched findings, but persistence failed."
+            : `Executed ${scanMutation.data.data.rules_executed} rules across ${scanMutation.data.data.scanned_assets_count} assets: ${scanMutation.data.data.findings_persisted ?? 0} findings persisted.`}
+        </div>
+      )}
 
       <Tabs defaultValue="misconfigurations">
         <TabsList>

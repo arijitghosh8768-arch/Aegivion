@@ -127,12 +127,22 @@ export default function ThreatsPage() {
       <div className="grid gap-5 xl:grid-cols-[1fr_320px]">
         {/* alert list */}
         <div className="space-y-3">
+          {updateMutation.isError && (
+            <div className="rounded-xl border border-destructive/30 bg-destructive/5 px-4 py-3 text-sm text-destructive">
+              Status update failed: {(updateMutation.error as Error)?.message || "Unable to update threat status."}
+            </div>
+          )}
           {isLoading && (
             <div className="py-10 text-center text-sm text-muted-foreground">
               Loading threats...
             </div>
           )}
-          {!isLoading && alerts.length === 0 && (
+          {isError && (
+            <div className="rounded-2xl border border-destructive/30 bg-destructive/5 py-10 text-center text-sm text-destructive">
+              Failed to load threats. Make sure the backend is running.
+            </div>
+          )}
+          {!isLoading && !isError && alerts.length === 0 && (
             <div className="py-10 text-center text-sm text-muted-foreground">
               No threats detected.
             </div>
