@@ -3,11 +3,14 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { useQuery } from "@tanstack/react-query";
 import { motion } from "framer-motion";
 import { ShieldCheck, ChevronsLeft, ChevronsRight } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { NAV_SECTIONS } from "@/components/layout/nav";
 import { useAppStore } from "@/lib/store";
+import { fetchApi } from "@/lib/api-client";
+import { computeSecurityPosture } from "@/lib/security-posture";
 import {
   Tooltip,
   TooltipContent,
@@ -15,8 +18,6 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
-
-const SPARK = [52, 58, 55, 63, 68, 66, 74, 79, 77, 85, 88, 92];
 
 export function Sidebar({ mobileOpen, onCloseMobile }: { mobileOpen: boolean; onCloseMobile: () => void }) {
   const pathname = usePathname();
@@ -30,6 +31,79 @@ export function Sidebar({ mobileOpen, onCloseMobile }: { mobileOpen: boolean; on
   }, []);
   const displayName = mounted && user ? user.name : "Admin User";
   const displayRole = mounted && user ? user.role : "Super Admin";
+  const canQueryPosture = mounted && Boolean(user);
+
+  const {
+    data: accountsData,
+    isLoading: accountsLoading,
+    isError: accountsError,
+  } = useQuery<{ success?: boolean; data?: any[]; accounts?: any[] }>({
+    queryKey: ["cloud_accounts"],
+    queryFn: () => fetchApi("/v1/cloud-accounts"),
+    enabled: canQueryPosture,
+    staleTime: 60_000,
+    retry: 1,
+  });
+
+  const {
+    data: assetsData,
+    isLoading: assetsLoading,
+    isError: assetsError,
+  } = useQuery<{ assets?: any[] }>({
+    queryKey: ["assets"],
+    queryFn: () => fetchApi("/v1/assets"),
+    enabled: canQueryPosture,
+    staleTime: 60_000,
+    retry: 1,
+  });
+
+  const {
+    data: findingsData,
+    isLoading: findingsLoading,
+    isError: findingsError,
+  } = useQuery<{ findings?: any[] }>({
+    queryKey: ["findings"],
+    queryFn: () => fetchApi("/v1/findings"),
+    enabled: canQueryPosture,
+    staleTime: 60_000,
+    retry: 1,
+  });
+
+  const rawAccounts = Array.isArray(accountsData?.data)
+    ? accountsData.data
+    : Array.isArray(accountsData?.accounts)
+      ? accountsData.accounts
+      : [];
+
+  const posture = computeSecurityPosture({
+    isLoading: !canQueryPosture || accountsLoading || assetsLoading || findingsLoading,
+    hasError: accountsError || assetsError || findingsError,
+    accounts: rawAccounts,
+    assets: assetsData?.assets || [],
+    findings: findingsData?.findings || [],
+  });
+
+  const ringScore = posture.score ?? 0;
+  const ringStroke =
+    posture.tone === "success"
+      ? "#22c55e"
+      : posture.tone === "primary"
+        ? "#4f7cf7"
+        : posture.tone === "warning"
+          ? "#f59e0b"
+          : posture.tone === "destructive"
+            ? "#ef4444"
+            : "var(--muted-foreground)";
+  const toneTextClass =
+    posture.tone === "success"
+      ? "text-success"
+      : posture.tone === "primary"
+        ? "text-primary"
+        : posture.tone === "warning"
+          ? "text-warning"
+          : posture.tone === "destructive"
+            ? "text-destructive"
+            : "text-muted-foreground";
 
   const body = (
     <div
@@ -158,59 +232,47 @@ export function Sidebar({ mobileOpen, onCloseMobile }: { mobileOpen: boolean; on
           <div className="flex items-center gap-3">
             <div className="relative h-[84px] w-[84px] shrink-0">
               <svg width="84" height="84" viewBox="0 0 84 84" className="-rotate-90">
-                <defs>
-                  <linearGradient id="posture-grad" x1="0%" y1="0%" x2="100%" y2="100%">
-                    <stop offset="0%" stopColor="#22c55e" />
-                    <stop offset="55%" stopColor="#4f7cf7" />
-                    <stop offset="100%" stopColor="#6d5df6" />
-                  </linearGradient>
-                </defs>
                 <circle cx="42" cy="42" r="35" fill="none" stroke="var(--border)" strokeWidth="7" />
                 <motion.circle
                   cx="42"
                   cy="42"
                   r="35"
                   fill="none"
-                  stroke="url(#posture-grad)"
+                  stroke={ringStroke}
                   strokeWidth="7"
                   strokeLinecap="round"
                   strokeDasharray={2 * Math.PI * 35}
                   initial={{ strokeDashoffset: 2 * Math.PI * 35 }}
-                  animate={{ strokeDashoffset: 2 * Math.PI * 35 * (1 - 100 / 100) }}
-                  transition={{ duration: 1.6, ease: [0.22, 1, 0.36, 1] }}
+                  animate={{ strokeDashoffset: 2 * Math.PI * 35 * (1 - ringScore / 100) }}
+                  transition={{ duration: 0.9, ease: [0.22, 1, 0.36, 1] }}
                 />
               </svg>
               <div className="absolute inset-0 flex flex-col items-center justify-center">
-                <span className="text-[22px] font-bold leading-none tracking-tight">100</span>
+                <span className="text-[22px] font-bold leading-none tracking-tight">
+                  {posture.score !== null ? posture.score : posture.state === "loading" ? "…" : "—"}
+                </span>
                 <span className="text-[8.5px] font-medium text-muted-foreground">/ 100</span>
               </div>
             </div>
             <div className="min-w-0 flex-1">
-              <div className="text-[12px] font-bold text-success">Excellent</div>
-              <div className="text-[10px] font-medium text-success">New Environment</div>
-              <svg width="100%" height="20" viewBox="0 0 100 20" preserveAspectRatio="none" className="mt-1.5 block">
-                {(() => {
-                  const min = Math.min(...SPARK);
-                  const max = Math.max(...SPARK);
-                  const range = max - min || 1;
-                  const pts = SPARK.map(
-                    (v, i) => `${(i / (SPARK.length - 1)) * 100},${20 - ((v - min) / range) * 17 - 1.5}`
-                  );
-                  return (
-                    <>
-                      <polygon points={`0,20 ${pts.join(" ")} 100,20`} fill="rgba(34,197,94,0.18)" />
-                      <polyline
-                        points={pts.join(" ")}
-                        fill="none"
-                        stroke="#22c55e"
-                        strokeWidth="1.6"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      />
-                    </>
-                  );
-                })()}
-              </svg>
+              <div className={cn("text-[12px] font-bold", toneTextClass)}>{posture.label}</div>
+              <div className="mt-0.5 truncate text-[10px] font-medium text-muted-foreground" title={posture.detail}>
+                {posture.detail}
+              </div>
+              {posture.state === "assessed" && (
+                <div className="mt-2">
+                  <div className="flex items-center justify-between text-[9px] text-muted-foreground">
+                    <span>Coverage</span>
+                    <span>{posture.coveragePercent}%</span>
+                  </div>
+                  <div className="mt-0.5 h-1.5 w-full overflow-hidden rounded-full bg-border">
+                    <div
+                      className="h-full rounded-full transition-all duration-500"
+                      style={{ width: `${posture.coveragePercent}%`, backgroundColor: ringStroke }}
+                    />
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         </div>

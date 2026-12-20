@@ -1,4 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException, Request
+import logging
+from sqlalchemy.exc import SQLAlchemyError
 from app.api.deps import require_permission, log_audit_action
 from app.core.security import get_current_user
 from app.core.tenant import get_current_organization
@@ -23,6 +25,7 @@ from app.core.rate_limit import limiter
 from app.repositories import OrganizationRepository
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 class StatusUpdate(BaseModel):
     status: str
@@ -56,8 +59,34 @@ def get_all_findings(
         if org_obj and org_obj.settings and org_obj.settings.get("enabled_cloud_providers"):
             enabled_providers = [p.lower() for p in org_obj.settings.get("enabled_cloud_providers")]
             findings = [f for f in findings if getattr(f, 'cloud_provider', '').lower() in enabled_providers]
-    except Exception:
-        pass
+    except (SQLAlchemyError, ValueError, TypeError) as exc:
+        logger.warning("Failed to resolve finding cloud_account_id mapping: %s", type(exc).__name__)
+
+    resource_to_account: Dict[str, str] = {}
+    try:
+        from app.models.cloud_account import CloudAccountV2
+        org_uuid = uuid.UUID(str(user_org_id))
+        org_account_ids = [
+            row[0]
+            for row in db.query(CloudAccountV2.id)
+            .filter(CloudAccountV2.organization_id == org_uuid)
+            .all()
+        ]
+        resource_ids = list({f.resource_id for f in findings if getattr(f, "resource_id", None)})
+        if org_account_ids and resource_ids:
+            asset_rows = (
+                db.query(CloudAsset.resource_id, CloudAsset.account_id)
+                .filter(
+                    CloudAsset.account_id.in_(org_account_ids),
+                    CloudAsset.resource_id.in_(resource_ids),
+                )
+                .all()
+            )
+            for res_id, acct_id in asset_rows:
+                if res_id and acct_id and res_id not in resource_to_account:
+                    resource_to_account[res_id] = str(acct_id)
+    except (SQLAlchemyError, ValueError, TypeError) as exc:
+        logger.warning("Failed to resolve finding cloud_account_id mapping: %s", type(exc).__name__)
 
     result = []
     
@@ -77,6 +106,7 @@ def get_all_findings(
             "resource_id": f.resource_id,
             "resource_type": f.resource_type,
             "cloud_provider": f.cloud_provider,
+            "cloud_account_id": resource_to_account.get(f.resource_id),
             "resource_name": getattr(f, 'resource_name', ''),
             "resource_region": getattr(f, 'resource_region', 'global'),
             "rule_id": getattr(f, 'rule_id', ''),

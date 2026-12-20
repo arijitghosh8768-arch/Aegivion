@@ -1,6 +1,8 @@
 from fastapi import APIRouter, Depends, HTTPException, Body, status
 from sqlalchemy.orm import Session
+from sqlalchemy.exc import SQLAlchemyError
 from typing import Dict, Any, List, Optional
+import logging
 import re
 import secrets
 import uuid
@@ -17,6 +19,7 @@ from app.cloud.aws.client import AWSSessionError, get_base_aws_identity
 from app.api.deps import require_permission
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 
 AWS_EXTERNAL_ID_REGEX = re.compile(r"^[\w+=,.@:/-]{8,1224}$")
@@ -139,8 +142,9 @@ def list_cloud_accounts(
     user_org_id = get_current_organization(current_user, db)
 
     try:
+        from sqlalchemy import func
         from app.models.cloud_account import CloudAccountV2
-        from app.models.cloud import CloudAccount
+        from app.models.cloud import CloudAccount, CloudAsset
 
         org_uuid = uuid.UUID(str(user_org_id))
         v2_accounts = (
@@ -153,16 +157,52 @@ def list_cloud_accounts(
         )
         v1_accounts = db.query(CloudAccount).filter(CloudAccount.organization_id == org_uuid).all()
 
-        seen_ids = set()
-        serialized = []
+        v1_by_id = {str(getattr(acc, "id", "")): acc for acc in v1_accounts}
+        v2_ids = {str(getattr(acc, "id", "")) for acc in v2_accounts}
+
+        asset_counts: Dict[str, int] = {}
+        candidate_uuids = []
+        for acc in list(v2_accounts) + list(v1_accounts):
+            raw_id = getattr(acc, "id", None)
+            if raw_id is not None:
+                try:
+                    candidate_uuids.append(uuid.UUID(str(raw_id)))
+                except ValueError:
+                    pass
+        if candidate_uuids:
+            try:
+                rows = (
+                    db.query(CloudAsset.account_id, func.count(CloudAsset.id))
+                    .filter(CloudAsset.account_id.in_(candidate_uuids))
+                    .group_by(CloudAsset.account_id)
+                    .all()
+                )
+                asset_counts = {str(aid): int(cnt or 0) for aid, cnt in rows if aid is not None}
+            except (SQLAlchemyError, ValueError, TypeError) as exc:
+                logger.warning("Failed to aggregate cloud asset counts for deduplication: %s", type(exc).__name__)
+                asset_counts = {}
+
+        def _iso_or_none(val):
+            return val.isoformat() if val is not None and hasattr(val, "isoformat") else (str(val) if val else None)
 
         def serialize_acc(acc):
             acc_id = str(getattr(acc, "id", ""))
+            v1_match = v1_by_id.get(acc_id) if acc_id in v2_ids else None
             resolved_account_id = (
                 getattr(acc, "account_id", None)
                 or getattr(acc, "provider_account_id", None)
+                or (getattr(v1_match, "provider_account_id", None) if v1_match else None)
                 or getattr(acc, "aws_access_key_id", None)
             )
+            if str(resolved_account_id or "").strip().lower() in ("none", ""):
+                resolved_account_id = None
+
+            last_sync = getattr(acc, "last_sync_at", None) or (getattr(v1_match, "last_sync_at", None) if v1_match else None)
+            last_success = getattr(acc, "last_success_at", None) or (getattr(v1_match, "last_success_at", None) if v1_match else None)
+            last_error = getattr(acc, "last_error", None)
+            if last_error is None and v1_match is not None:
+                last_error = getattr(v1_match, "last_error", None)
+
             return {
                 "id": acc_id,
                 "organization_id": str(getattr(acc, "organization_id", user_org_id)),
@@ -174,17 +214,43 @@ def list_cloud_accounts(
                 "default_region": getattr(acc, "default_region", None) or getattr(acc, "aws_region", "us-east-1"),
                 "connection_status": getattr(acc, "connection_status", None) or getattr(acc, "status", "connected"),
                 "status": getattr(acc, "connection_status", None) or getattr(acc, "status", "connected"),
-                "role_arn": getattr(acc, "role_arn", None),
-                "last_sync_at": acc.last_sync_at.isoformat() if getattr(acc, "last_sync_at", None) else None,
-                "last_success_at": acc.last_success_at.isoformat() if getattr(acc, "last_success_at", None) else None,
-                "last_error": getattr(acc, "last_error", None)
+                "role_arn": getattr(acc, "role_arn", None) or (getattr(v1_match, "role_arn", None) if v1_match else None),
+                "last_sync_at": _iso_or_none(last_sync),
+                "last_success_at": _iso_or_none(last_success),
+                "last_error": last_error,
             }
 
+        seen_ids = set()
+        candidates = []
         for acc in list(v2_accounts) + list(v1_accounts):
             acc_id = str(acc.id)
             if acc_id not in seen_ids:
                 seen_ids.add(acc_id)
-                serialized.append(serialize_acc(acc))
+                candidates.append(serialize_acc(acc))
+
+        def _rank_key(item: Dict[str, Any]):
+            acc_id = item["id"]
+            return (
+                1 if acc_id in v2_ids else 0,
+                asset_counts.get(acc_id, 0),
+                item.get("last_success_at") or "",
+                item.get("last_sync_at") or "",
+            )
+
+        deduped_by_provider_key: Dict[tuple, Dict[str, Any]] = {}
+        serialized: List[Dict[str, Any]] = []
+        for item in candidates:
+            provider_acct = item.get("provider_account_id")
+            if provider_acct and not str(provider_acct).startswith("pending-"):
+                dedup_key = (item["organization_id"], item["provider"], str(provider_acct))
+                existing = deduped_by_provider_key.get(dedup_key)
+                if existing is None or _rank_key(item) > _rank_key(existing):
+                    deduped_by_provider_key[dedup_key] = item
+            else:
+                serialized.append(item)
+
+        # Preserve deterministic order: canonical deduped accounts first, then unlinked ones
+        serialized = list(deduped_by_provider_key.values()) + serialized
 
         return {
             "success": True,

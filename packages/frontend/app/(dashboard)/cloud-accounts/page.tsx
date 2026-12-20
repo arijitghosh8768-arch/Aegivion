@@ -130,16 +130,16 @@ export default function CloudAccountsPage() {
   };
 
   const accounts: CloudAccountCard[] = rawAccountsList.map((acc: any) => {
-    const providerKey = String(acc.provider || "aws").toLowerCase();
     const accAssets = allAssets.filter(
-      (a: any) =>
-        (a.account_id && String(a.account_id) === String(acc.id)) ||
-        (!a.account_id && String(a.provider || "").toLowerCase() === providerKey)
+      (a: any) => Boolean(a.account_id) && String(a.account_id) === String(acc.id)
+    );
+    const accAssetResourceIds = new Set(
+      accAssets.map((a: any) => String(a.resource_id || "")).filter(Boolean)
     );
     const accFindings = allFindings.filter(
       (f: any) =>
         (f.cloud_account_id && String(f.cloud_account_id) === String(acc.id)) ||
-        (!f.cloud_account_id && String(f.cloud_provider || "").toLowerCase() === providerKey)
+        (!f.cloud_account_id && f.resource_id && accAssetResourceIds.has(String(f.resource_id)))
     );
     const critCount = accFindings.filter(
       (f: any) => String(f.severity || "").toLowerCase() === "critical" && String(f.status || "").toLowerCase() === "open"
