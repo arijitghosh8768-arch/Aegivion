@@ -19,6 +19,7 @@ from pydantic import BaseModel
 from typing import Dict, Any
 
 from app.database import get_db
+from app.database.session import get_privileged_db, system_rls_bypass
 from app.models.user import User, UserStatus
 from app.core.security import SecurityService
 from app.repositories import AuthRepository
@@ -95,9 +96,8 @@ async def _verify_google_token(token: str, is_access_token: bool = False) -> Dic
 @router.post("/google", response_model=LoginResponse)
 async def google_login(
     request: GoogleLoginRequest,
-    db=Depends(get_db),
+    db=Depends(get_privileged_db),
 ):
-    auth_repo = AuthRepository(db)
     """
     Authenticate via Google OAuth id_token.
     Creates the user on first login (viewer role), then returns an Aegivion JWT.
@@ -105,8 +105,8 @@ async def google_login(
 
     if not request.id_token and not request.access_token:
         raise HTTPException(400, "Missing id_token or access_token")
-        
-    # 1. Verify the Google token
+
+    # 1. Verify the Google token (external HTTP call runs outside RLS bypass)
     token = request.access_token or request.id_token
     is_access = bool(request.access_token)
     google_payload = await _verify_google_token(token, is_access)
@@ -122,120 +122,118 @@ async def google_login(
             detail="Could not retrieve email from Google account.",
         )
 
-    # 2. Look up existing user by email or sub
-    user = auth_repo.get_user_by_email(email)
+    # 2. Pre-tenant user lookup / invitation provisioning (narrowly scoped RLS bypass)
+    with system_rls_bypass(db):
+        auth_repo = AuthRepository(db)
+        user = auth_repo.get_user_by_email(email)
 
-    if not user and google_sub:
-        all_users = auth_repo.get_users()
+        if not user and google_sub:
+            all_users = auth_repo.get_users()
 
-        user = next(
-            (
-                u
-                for u in all_users
-                if getattr(u, "google_sub", None) == google_sub
-            ),
-            None,
-        )
-        
-    org_id = str(uuid.uuid4())
-    role_name = "viewer"
-
-    if user:
-        # Existing user — fetch their role
-        org_id = str(user.organization_id)
-        role = (
-            auth_repo.get_role_by_id(str(user.role_id))
-            if user.role_id
-            else None
-        )
-        if not role:
-            # check string role
-            all_roles = auth_repo.get_roles()
-            role = next(
+            user = next(
                 (
-                    r
-                    for r in all_roles
-                    if str(r.id) == str(user.role_id)
-                    or r.name.lower() == str(user.role_id).lower()
+                    u
+                    for u in all_users
+                    if getattr(u, "google_sub", None) == google_sub
                 ),
                 None,
             )
-            
-        if role:
-            role_name = role.name
-        
-        # Fix missing names from earlier bug
-        if (user.first_name == "Google" and user.last_name == "User") and (given_name != "Google"):
-            user.first_name = given_name
-            user.last_name = family_name
 
-        first_name = user.first_name
-        last_name = user.last_name
-        user_id = str(user.id)
+        org_id = str(uuid.uuid4())
+        role_name = "viewer"
 
-        # Update last_login_at
-        try:
-            from datetime import datetime
-            user.last_login_at = datetime.utcnow()
-            # In case this user was made a superadmin manually
-            if getattr(user, 'is_platform_admin', False):
-                role_name = "superadmin"
-            db.commit()
-        except Exception:
-            db.rollback()
-
-    else:
-        # 3. Check for Invitation
-        invite = auth_repo.get_pending_invitation_by_email(email)
-        
-        if not invite:
-            raise HTTPException(403, "Access blocked. Your email is not on any organization's userlist. Please contact your administrator.")
-            
-        new_org_id = invite.org_id
-        role_id = invite.role_id
-        is_invite_flow = True
-            
-        new_user = User(
-            email=email,
-            first_name=given_name,
-            last_name=family_name,
-            password_hash="GOOGLE_OAUTH_NO_PASSWORD",
-            status=UserStatus.ACTIVE,
-            email_verified=True,
-            organization_id=new_org_id,
-            role_id=role_id,
-            google_sub=google_sub
-        )
-        try:
-            db.add(new_user)
-            
-            if is_invite_flow:
-                invite.status = "ACCEPTED"
-                
-                from app.models.audit_log import AuditLog
-                audit = AuditLog(
-                    action="invitation_accepted",
-                    resource_type="User",
-                    resource_id=new_user.id,
-                    user_id=new_user.id,
-                    organization_id=new_org_id,
-                    details={}
+        if user:
+            # Existing user — fetch their role
+            org_id = str(user.organization_id)
+            role = (
+                auth_repo.get_role_by_id(str(user.role_id))
+                if user.role_id
+                else None
+            )
+            if not role:
+                all_roles = auth_repo.get_roles()
+                role = next(
+                    (
+                        r
+                        for r in all_roles
+                        if str(r.id) == str(user.role_id)
+                        or r.name.lower() == str(user.role_id).lower()
+                    ),
+                    None,
                 )
-                db.add(audit)
-                
-            db.commit()
-            
-            user_id = str(new_user.id)
-            org_id = str(new_org_id)
-            role_name = role_id if isinstance(role_id, str) else "viewer"
-        except Exception as exc:
-            db.rollback()
-            raise HTTPException(500, f"Error provisioning user: {str(exc)}")
 
-        first_name = given_name
-        last_name = family_name
+            if role:
+                role_name = role.name
 
-    # 4. Issue Aegivion JWT (same as password login)
+            if (user.first_name == "Google" and user.last_name == "User") and (given_name != "Google"):
+                user.first_name = given_name
+                user.last_name = family_name
+
+            first_name = user.first_name
+            last_name = user.last_name
+            user_id = str(user.id)
+
+            try:
+                from datetime import datetime
+                user.last_login_at = datetime.utcnow()
+                if getattr(user, 'is_platform_admin', False):
+                    role_name = "superadmin"
+                db.commit()
+            except Exception:
+                db.rollback()
+
+        else:
+            # 3. Check for Invitation
+            invite = auth_repo.get_pending_invitation_by_email(email)
+
+            if not invite:
+                raise HTTPException(403, "Access blocked. Your email is not on any organization's userlist. Please contact your administrator.")
+
+            new_org_id = invite.org_id
+            role_id = invite.role_id
+            is_invite_flow = True
+
+            new_user = User(
+                email=email,
+                first_name=given_name,
+                last_name=family_name,
+                password_hash="GOOGLE_OAUTH_NO_PASSWORD",
+                status=UserStatus.ACTIVE,
+                email_verified=True,
+                organization_id=new_org_id,
+                role_id=role_id,
+                google_sub=google_sub
+            )
+            try:
+                db.add(new_user)
+
+                if is_invite_flow:
+                    invite.status = "ACCEPTED"
+
+                    from app.models.audit_log import AuditLog
+                    audit = AuditLog(
+                        action="invitation_accepted",
+                        resource_type="User",
+                        resource_id=new_user.id,
+                        user_id=new_user.id,
+                        organization_id=new_org_id,
+                        details={}
+                    )
+                    db.add(audit)
+
+                db.commit()
+
+                user_id = str(new_user.id)
+                org_id = str(new_org_id)
+                role_name = role_id if isinstance(role_id, str) else "viewer"
+            except Exception as exc:
+                db.rollback()
+                raise HTTPException(500, f"Error provisioning user: {str(exc)}")
+
+            first_name = given_name
+            last_name = family_name
+
+    # 4. Issue Aegivion JWT outside RLS bypass
     token_service = SecurityService()
     token = token_service.create_access_token(
         user_id=user_id,

@@ -6,6 +6,7 @@ from pydantic import BaseModel, EmailStr
 from sqlalchemy.orm import Session
 
 from app.database import get_db
+from app.database.session import get_privileged_db, system_rls_bypass
 from app.models.invitation import Invitation
 from app.models.organization import Organization
 from app.models.role import Role
@@ -167,30 +168,35 @@ def create_invitation(
     }
 
 @router.get("/invitations/{token}")
-def get_invitation_details(token: str, db: Session = Depends(get_db)):
-    invite = db.query(Invitation).filter(Invitation.token == token).first()
-    if not invite:
-        raise HTTPException(status_code=404, detail="Invalid invitation token")
+def get_invitation_details(token: str, db: Session = Depends(get_privileged_db)):
+    with system_rls_bypass(db):
+        invite = db.query(Invitation).filter(Invitation.token == token).first()
+        if not invite:
+            raise HTTPException(status_code=404, detail="Invalid invitation token")
 
-    if invite.status != "PENDING":
-        raise HTTPException(status_code=400, detail=f"Invitation is already {invite.status}")
+        if invite.status != "PENDING":
+            raise HTTPException(status_code=400, detail=f"Invitation is already {invite.status}")
 
-    if invite.expires_at < datetime.now(timezone.utc):
-        invite.status = "EXPIRED"
-        db.commit()
-        raise HTTPException(status_code=400, detail="Invitation has expired")
+        expires_at = invite.expires_at
+        if expires_at is not None and expires_at.tzinfo is None:
+            expires_at = expires_at.replace(tzinfo=timezone.utc)
+        if expires_at is not None and expires_at < datetime.now(timezone.utc):
+            invite.status = "EXPIRED"
+            db.commit()
+            raise HTTPException(status_code=400, detail="Invitation has expired")
 
-    org = db.query(Organization).filter(Organization.id == invite.org_id).first()
-    role = db.query(Role).filter(Role.id == invite.role_id).first()
-
-    return {
-        "success": True,
-        "data": {
+        org = db.query(Organization).filter(Organization.id == invite.org_id).first()
+        role = db.query(Role).filter(Role.id == invite.role_id).first()
+        invitation_data = {
             "email": invite.email,
             "role": role.name if role else "viewer",
             "organization_name": org.name if org else "Unknown Organization",
             "expires_at": invite.expires_at.isoformat()
         }
+
+    return {
+        "success": True,
+        "data": invitation_data
     }
 
 @router.delete("/invitations/{id}", dependencies=[Depends(require_permission("manage_users"))])

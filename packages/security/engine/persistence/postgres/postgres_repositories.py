@@ -10,6 +10,7 @@ from security.engine.persistence.postgres.models import (
     PersistentDetectionContextModel,
     PersistentAttackStateModel
 )
+from security.engine.persistence.postgres.rls import apply_async_rls_context
 
 class PostgresAgentStateRepository(AgentStateRepository):
     def __init__(self, session_maker: async_sessionmaker[AsyncSession]):
@@ -17,16 +18,19 @@ class PostgresAgentStateRepository(AgentStateRepository):
 
     async def get_state(self, organization_id: str) -> Optional[dict]:
         async with self.SessionLocal() as session:
-            stmt = select(PersistentAgentStateModel).where(PersistentAgentStateModel.organization_id == organization_id)
-            result = await session.execute(stmt)
-            obj = result.scalar_one_or_none()
-            if obj:
-                return {"organization_id": obj.organization_id, "state": obj.state}
-            return None
+            async with session.begin():
+                await apply_async_rls_context(session, org_id=organization_id)
+                stmt = select(PersistentAgentStateModel).where(PersistentAgentStateModel.organization_id == organization_id)
+                result = await session.execute(stmt)
+                obj = result.scalar_one_or_none()
+                if obj:
+                    return {"organization_id": obj.organization_id, "state": obj.state}
+                return None
 
     async def save_state(self, organization_id: str, state_data: dict):
         async with self.SessionLocal() as session:
             async with session.begin():
+                await apply_async_rls_context(session, org_id=organization_id)
                 stmt = select(PersistentAgentStateModel).where(PersistentAgentStateModel.organization_id == organization_id)
                 result = await session.execute(stmt)
                 obj = result.scalar_one_or_none()
@@ -42,16 +46,19 @@ class PostgresDetectionContextRepository(DetectionContextRepository):
 
     async def get_context(self, org_id: str) -> Optional[dict]:
         async with self.SessionLocal() as session:
-            stmt = select(PersistentDetectionContextModel).where(PersistentDetectionContextModel.org_id == org_id)
-            result = await session.execute(stmt)
-            obj = result.scalar_one_or_none()
-            if obj:
-                return {"events": obj.events, "detections": obj.detections}
-            return None
+            async with session.begin():
+                await apply_async_rls_context(session, org_id=org_id)
+                stmt = select(PersistentDetectionContextModel).where(PersistentDetectionContextModel.org_id == org_id)
+                result = await session.execute(stmt)
+                obj = result.scalar_one_or_none()
+                if obj:
+                    return {"events": obj.events, "detections": obj.detections}
+                return None
 
     async def save_context(self, org_id: str, context_data: dict):
         async with self.SessionLocal() as session:
             async with session.begin():
+                await apply_async_rls_context(session, org_id=org_id)
                 stmt = select(PersistentDetectionContextModel).where(PersistentDetectionContextModel.org_id == org_id)
                 result = await session.execute(stmt)
                 obj = result.scalar_one_or_none()
@@ -68,16 +75,19 @@ class PostgresAttackStateRepository(AttackStateRepository):
 
     async def get_state(self, org_id: str) -> Optional[dict]:
         async with self.SessionLocal() as session:
-            stmt = select(PersistentAttackStateModel).where(PersistentAttackStateModel.org_id == org_id)
-            result = await session.execute(stmt)
-            obj = result.scalar_one_or_none()
-            if obj:
-                return obj.state_data
-            return None
+            async with session.begin():
+                await apply_async_rls_context(session, org_id=org_id)
+                stmt = select(PersistentAttackStateModel).where(PersistentAttackStateModel.org_id == org_id)
+                result = await session.execute(stmt)
+                obj = result.scalar_one_or_none()
+                if obj:
+                    return obj.state_data
+                return None
 
     async def save_state(self, org_id: str, state_data: dict):
         async with self.SessionLocal() as session:
             async with session.begin():
+                await apply_async_rls_context(session, org_id=org_id)
                 stmt = select(PersistentAttackStateModel).where(PersistentAttackStateModel.org_id == org_id)
                 result = await session.execute(stmt)
                 obj = result.scalar_one_or_none()

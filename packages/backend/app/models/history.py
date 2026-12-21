@@ -5,9 +5,9 @@ import uuid
 from datetime import datetime, timezone, timedelta
 from typing import Dict, Any, List, Optional
 
-from sqlalchemy import Column, String, Integer, DateTime, ForeignKey, Boolean
+from sqlalchemy import Column, String, Integer, Float, DateTime, ForeignKey, Boolean
 from sqlalchemy.dialects.postgresql import UUID, JSONB
-from app.database.base import BaseModel, LegacyBaseModel
+from app.database.base import BaseModel
 
 class AssetSnapshot(BaseModel):
     __tablename__ = "asset_snapshots"
@@ -68,8 +68,9 @@ class SecurityRiskSnapshot(BaseModel):
     open_incidents = Column(Integer, default=0)
     critical_attack_paths = Column(Integer, default=0)
     high_attack_paths = Column(Integer, default=0)
-    compliance_pass_rate = Column(Integer, default=0)
-    overall_risk = Column(Integer, default=0)
+    compliance_pass_rate = Column(Float, default=0.0)
+    overall_risk = Column(Float, default=0.0)
+    data_source = Column(String(50), default="REAL", nullable=True)
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -86,36 +87,50 @@ class SecurityRiskSnapshot(BaseModel):
         self.open_incidents = kwargs.get("open_incidents") or 0
         self.critical_attack_paths = kwargs.get("critical_attack_paths") or 0
         self.high_attack_paths = kwargs.get("high_attack_paths") or 0
-        self.compliance_pass_rate = kwargs.get("compliance_pass_rate") or 0
-        self.overall_risk = kwargs.get("overall_risk") or 0
+        self.compliance_pass_rate = float(kwargs.get("compliance_pass_rate") or 0.0)
+        self.overall_risk = float(kwargs.get("overall_risk") or 0.0)
+        self.data_source = kwargs.get("data_source") or "REAL"
 
-class FindingSuppression(LegacyBaseModel):
-    def __init__(self, **kwargs):
-        super().__init__(**kwargs)
-        self.organization_id = kwargs.get("organization_id")
-        self.finding_id = kwargs.get("finding_id")
-        self.reason = kwargs.get("reason") or "Approved temporary risk acceptance"
-        self.created_by = kwargs.get("created_by") or "system"
-        self.approved_by = kwargs.get("approved_by") or "security_admin"
-        self.created_at = kwargs.get("created_at") or datetime.utcnow()
-        self.expires_at = kwargs.get("expires_at") or (datetime.utcnow() + timedelta(days=30))
-        self.status = kwargs.get("status") or "ACTIVE"
+class FindingSuppression(BaseModel):
+    __tablename__ = "finding_suppressions"
 
-class SecurityChange(LegacyBaseModel):
-    def __init__(self, **kwargs):
-        super().__init__(**kwargs)
-        self.organization_id = kwargs.get("organization_id")
-        self.change_type = kwargs.get("change_type")
-        self.details = kwargs.get("details") or {}
+    organization_id = Column(UUID(as_uuid=True), ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True)
+    finding_id = Column(UUID(as_uuid=True), ForeignKey("findings.id", ondelete="CASCADE"), nullable=False, index=True)
+    reason = Column(String(500), nullable=False, default="Approved temporary risk acceptance")
+    approved_by = Column(String(200), nullable=True, default="security_admin")
+    expires_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc) + timedelta(days=30), nullable=False)
+    status = Column(String(50), nullable=False, default="ACTIVE")
 
-class SyncQuality(LegacyBaseModel):
-    def __init__(self, **kwargs):
-        super().__init__(**kwargs)
-        self.organization_id = kwargs.get("organization_id")
-        self.score = kwargs.get("score") or 100
+    def dict(self):
+        return {
+            "id": str(self.id) if self.id else None,
+            "organization_id": str(self.organization_id) if self.organization_id else None,
+            "finding_id": str(self.finding_id) if self.finding_id else None,
+            "reason": self.reason,
+            "approved_by": self.approved_by,
+            "expires_at": self.expires_at.isoformat() if isinstance(self.expires_at, datetime) else self.expires_at,
+            "status": self.status,
+            "created_at": self.created_at.isoformat() if isinstance(self.created_at, datetime) else self.created_at,
+        }
 
-class EvaluationResult(LegacyBaseModel):
-    def __init__(self, **kwargs):
-        super().__init__(**kwargs)
-        self.organization_id = kwargs.get("organization_id")
-        self.result = kwargs.get("result") or {}
+
+class SecurityChange(BaseModel):
+    __tablename__ = "security_changes"
+
+    organization_id = Column(UUID(as_uuid=True), ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True)
+    change_type = Column(String(100), nullable=True)
+    details = Column(JSONB, default=dict, nullable=True)
+
+
+class SyncQuality(BaseModel):
+    __tablename__ = "sync_quality"
+
+    organization_id = Column(UUID(as_uuid=True), ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True)
+    score = Column(Integer, nullable=False, default=100)
+
+
+class EvaluationResult(BaseModel):
+    __tablename__ = "evaluation_results"
+
+    organization_id = Column(UUID(as_uuid=True), ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True)
+    result = Column(JSONB, default=dict, nullable=True)

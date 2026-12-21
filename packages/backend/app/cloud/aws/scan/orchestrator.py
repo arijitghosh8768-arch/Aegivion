@@ -1,9 +1,18 @@
 from typing import List, Dict, Any, Optional
 from datetime import datetime
 import asyncio
+import logging
 import boto3
 import uuid
+
+logger = logging.getLogger(__name__)
 from app.database import SessionLocal
+from app.database.session import (
+    _cleanup_session_pool_state,
+    current_rls_bypass,
+    current_tenant_org_id,
+    set_session_tenant,
+)
 from app.models.cloud import ScanJob, ScanStatus, CloudAsset, Relationship, CloudAccount
 
 class ScanOrchestrator:
@@ -15,32 +24,62 @@ class ScanOrchestrator:
         self.scan_job = None
         self.db = SessionLocal()
     
+    @staticmethod
+    def _to_uuid(value: Any) -> Optional[uuid.UUID]:
+        if isinstance(value, uuid.UUID):
+            return value
+        if not value:
+            return None
+        try:
+            return uuid.UUID(str(value))
+        except (ValueError, TypeError, AttributeError):
+            return None
+
     async def start_scan(self) -> Dict[str, Any]:
-        """Start a new scan job"""
-        
-        # Create scan job record
-        self.scan_job = ScanJob(
-            id=uuid.uuid4(),
-            cloud_account_id=self.cloud_account_id,
-            organization_id=self.organization_id,
-            status=ScanStatus.QUEUED,
-            started_at=datetime.utcnow()
-        )
-        self.db.add(self.scan_job)
-        self.db.commit()
-        
-        # Start background task
-        asyncio.create_task(self._run_scan())
-        
+        """Start a new scan job under explicit tenant context (never inheriting caller bypass)."""
+        org_uuid = self._to_uuid(self.organization_id) or self.organization_id
+        acc_uuid = self._to_uuid(self.cloud_account_id) or self.cloud_account_id
+        org_str = str(self._to_uuid(self.organization_id) or "")
+
+        tok_org = current_tenant_org_id.set(org_str or None)
+        tok_bypass = current_rls_bypass.set(False)
+        try:
+            set_session_tenant(self.db, org_str or None)
+
+            # Create scan job record
+            self.scan_job = ScanJob(
+                id=uuid.uuid4(),
+                cloud_account_id=acc_uuid,
+                organization_id=org_uuid,
+                status=ScanStatus.QUEUED,
+                started_at=datetime.utcnow()
+            )
+            self.db.add(self.scan_job)
+            self.db.commit()
+
+            # Start background task (explicitly isolated context inside _run_scan as well)
+            asyncio.create_task(self._run_scan())
+        except Exception:
+            self.db.rollback()
+            _cleanup_session_pool_state(self.db)
+            raise
+        finally:
+            current_tenant_org_id.reset(tok_org)
+            current_rls_bypass.reset(tok_bypass)
+
         return {
             "scan_id": str(self.scan_job.id),
             "status": "queued",
             "message": "Scan job created successfully"
         }
-    
+
     async def _run_scan(self):
-        """Execute the scan in background"""
+        """Execute the scan in background with explicit non-bypass tenant ContextVars."""
+        org_str = str(self._to_uuid(self.organization_id) or "")
+        tok_org = current_tenant_org_id.set(org_str or None)
+        tok_bypass = current_rls_bypass.set(False)
         try:
+            set_session_tenant(self.db, org_str or None)
             # Update status
             self._update_status(ScanStatus.RUNNING)
             
@@ -96,6 +135,10 @@ class ScanOrchestrator:
                 ScanStatus.FAILED,
                 error_summary=error_msg[:450]
             )
+        finally:
+            _cleanup_session_pool_state(self.db)
+            current_tenant_org_id.reset(tok_org)
+            current_rls_bypass.reset(tok_bypass)
     
     def _initialize_collectors(self, session) -> Dict[str, Any]:
         """Initialize all collectors with resilient AWS client configuration"""
@@ -369,10 +412,14 @@ class ScanOrchestrator:
                         'confidence': rel.get('confidence') or "CONFIRMED"
                     }
         
+        org_uuid = self._to_uuid(self.organization_id) or self.organization_id
+        acc_uuid = self._to_uuid(self.cloud_account_id) or self.cloud_account_id
+
         for key, rel in relationship_map.items():
             try:
-                # 1. Standard Relationship populate
+                # 1. Standard Relationship populate (tenant-scoped)
                 existing = self.db.query(Relationship).filter_by(
+                    organization_id=org_uuid,
                     source_id=rel['source_id'],
                     target_id=rel['target_id'],
                     type=rel['type']
@@ -381,6 +428,7 @@ class ScanOrchestrator:
                 if not existing:
                     new_rel = Relationship(
                         id=uuid.uuid4(),
+                        organization_id=org_uuid,
                         source_id=rel['source_id'],
                         target_id=rel['target_id'],
                         type=rel['type'],
@@ -390,8 +438,8 @@ class ScanOrchestrator:
                 
                 # 2. Canonical AssetRelationship layer populate with tenant isolation
                 existing_asset_rel = self.db.query(AssetRelationship).filter_by(
-                    organization_id=self.organization_id,
-                    cloud_account_id=self.cloud_account_id,
+                    organization_id=org_uuid,
+                    cloud_account_id=acc_uuid,
                     source_asset_id=rel['source_id'],
                     target_asset_id=rel['target_id'],
                     relationship_type=rel['type']
@@ -399,13 +447,13 @@ class ScanOrchestrator:
                 
                 if not existing_asset_rel:
                     new_asset_rel = AssetRelationship(
-                        id=str(uuid.uuid4()),
-                        organization_id=self.organization_id,
-                        cloud_account_id=self.cloud_account_id,
+                        id=uuid.uuid4(),
+                        organization_id=org_uuid,
+                        cloud_account_id=acc_uuid,
                         source_asset_id=rel['source_id'],
                         target_asset_id=rel['target_id'],
                         relationship_type=rel['type'],
-                        account_id=self.cloud_account_id[:12] if self.cloud_account_id else "123456789012",
+                        account_id=str(self.cloud_account_id)[:12] if self.cloud_account_id else "123456789012",
                         region=self.scan_job.region or "ap-south-1",
                         evidence=rel['evidence'],
                         confidence=rel['confidence'],
@@ -416,7 +464,9 @@ class ScanOrchestrator:
                 else:
                     existing_asset_rel.last_seen_at = datetime.utcnow()
                     existing_asset_rel.evidence = rel['evidence']
-            except Exception:
+            except Exception as exc:
+                import logging
+                logging.getLogger(__name__).warning("Failed to persist relationship %s: %s", key, exc)
                 continue
         
         self.db.commit()
@@ -446,9 +496,11 @@ class ScanOrchestrator:
             from app.models.cloud import AssetRelationship
             from security.correlation.engine_v2 import CorrelationEngineV2
 
+            org_uuid = self._to_uuid(self.organization_id) or self.organization_id
+
             # 1. Fetch active open findings for this organization
             findings_query = self.db.query(Finding).filter(
-                Finding.organization_id == self.organization_id,
+                Finding.organization_id == org_uuid,
                 Finding.status.in_(["open", "OPEN", "reopened", "REOPENED", "in_progress", "IN_PROGRESS"])
             ).all()
 
@@ -473,7 +525,7 @@ class ScanOrchestrator:
 
             # 2. Fetch relationships for correlation context
             relationships_query = self.db.query(AssetRelationship).filter(
-                AssetRelationship.organization_id == self.organization_id
+                AssetRelationship.organization_id == org_uuid
             ).all()
 
             relationships_data = []

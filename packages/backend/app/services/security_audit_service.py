@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from typing import Dict, Any, Optional
 from sqlalchemy.orm import Session
 from sqlalchemy import text
+from app.database.session import system_rls_bypass
 
 logger = logging.getLogger("security_audit")
 
@@ -80,28 +81,31 @@ def log_security_event(
             )
         """)
 
-        db.execute(
-            insert_query,
-            {
-                "id": uuid.UUID(event_id),
-                "organization_id": uuid.UUID(organization_id) if organization_id else None,
-                "account_id": uuid.UUID(account_id) if account_id else None,
-                "event_id": event_id,
-                "provider": provider,
-                "event_type": event_type,
-                "action": action,
-                "timestamp": now,
-                "actor": json.dumps(actor_json),
-                "target": json.dumps(target_json),
-                "source": json.dumps(source_json),
-                "metadata": json.dumps(metadata_json),
-                "native_event_id": event_id,
-                "event_fingerprint": fingerprint,
-                "created_at": now,
-                "updated_at": now
-            }
-        )
-        db.commit()
+        params = {
+            "id": uuid.UUID(event_id),
+            "organization_id": uuid.UUID(organization_id) if organization_id else None,
+            "account_id": uuid.UUID(account_id) if account_id else None,
+            "event_id": event_id,
+            "provider": provider,
+            "event_type": event_type,
+            "action": action,
+            "timestamp": now,
+            "actor": json.dumps(actor_json),
+            "target": json.dumps(target_json),
+            "source": json.dumps(source_json),
+            "metadata": json.dumps(metadata_json),
+            "native_event_id": event_id,
+            "event_fingerprint": fingerprint,
+            "created_at": now,
+            "updated_at": now,
+        }
+        if organization_id is None:
+            with system_rls_bypass(db):
+                db.execute(insert_query, params)
+                db.commit()
+        else:
+            db.execute(insert_query, params)
+            db.commit()
         return event_id
     except Exception as exc:
         logger.error(f"[Security Audit] Failed to persist security event: {exc}", exc_info=True)

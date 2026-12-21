@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 from typing import List, Optional
 
 from app.database import get_db
-from app.database.session import set_session_tenant
+from app.database.session import get_privileged_db, set_session_tenant, set_system_rls_bypass
 from app.models.organization import Organization, SubscriptionPlan
 from app.models.user import User, UserStatus
 from app.models.role import Role
@@ -17,20 +17,17 @@ from app.core.security import get_current_user
 router = APIRouter()
 
 def require_superadmin(
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_privileged_db),
     current_user: dict = Depends(get_current_user)
 ):
-    role = (current_user.get("role") or "").lower().replace(" ", "")
+    role = (current_user.get("role") or "").lower().replace(" ", "").replace("_", "")
     if role != "superadmin":
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Access restricted to Super Admins."
         )
-    # Superadmin operates across all tenants in global admin panel
-    try:
-        set_session_tenant(db, "bypass")
-    except Exception:
-        pass
+    # Superadmin operates across all tenants in global admin panel via role-enforced bypass
+    set_system_rls_bypass(db, True)
     return current_user
 
 class CreateOrgRequest(BaseModel):
@@ -43,7 +40,7 @@ class CreateOrgAdminRequest(BaseModel):
 
 @router.get("/orgs")
 def list_orgs(
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_privileged_db),
     current_user: dict = Depends(require_superadmin)
 ):
     orgs = db.query(Organization).order_by(Organization.created_at.desc()).all()
@@ -66,7 +63,7 @@ def list_orgs(
 @router.post("/orgs")
 def create_org(
     req: CreateOrgRequest,
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_privileged_db),
     current_user: dict = Depends(require_superadmin)
 ):
     org_name = req.name.strip()
@@ -104,7 +101,7 @@ def create_org(
 @router.post("/users")
 def create_org_admin(
     req: CreateOrgAdminRequest,
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_privileged_db),
     current_user: dict = Depends(require_superadmin)
 ):
     try:
@@ -115,6 +112,14 @@ def create_org_admin(
     org = db.query(Organization).filter(Organization.id == target_org_id).first()
     if not org:
         raise HTTPException(status_code=404, detail="Organization not found")
+
+    # Password policy check
+    pw = req.password or ""
+    if len(pw) < 8 or not any(c.isalpha() for c in pw) or not any(c.isdigit() or not c.isalnum() for c in pw):
+        raise HTTPException(
+            status_code=400,
+            detail="Password must be at least 8 characters and include letters and numbers or symbols.",
+        )
 
     # Check if email exists
     if db.query(User).filter(User.email == req.email.lower().strip()).first():
@@ -158,7 +163,7 @@ def create_org_admin(
 
 @router.get("/users")
 def list_org_admins(
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_privileged_db),
     current_user: dict = Depends(require_superadmin)
 ):
     # Query users that are admins of organizations (excluding superadmin)
@@ -194,7 +199,7 @@ def list_org_admins(
 @router.delete("/orgs/{org_id}")
 def delete_org(
     org_id: str,
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_privileged_db),
     current_user: dict = Depends(require_superadmin)
 ):
     try:
@@ -206,14 +211,22 @@ def delete_org(
     if not org:
         raise HTTPException(status_code=404, detail="Organization not found")
 
-    db.delete(org)
-    db.commit()
+    from sqlalchemy.exc import IntegrityError
+    try:
+        db.delete(org)
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="Cannot delete organization while dependent records exist.",
+        )
     return {"success": True, "message": "Organization deleted"}
 
 @router.delete("/users/{user_id}")
 def delete_user(
     user_id: str,
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_privileged_db),
     current_user: dict = Depends(require_superadmin)
 ):
     try:
@@ -228,6 +241,14 @@ def delete_user(
     if user.email == "superadmin@aegivion.com":
         raise HTTPException(status_code=400, detail="Cannot delete superadmin")
 
-    db.delete(user)
-    db.commit()
+    from sqlalchemy.exc import IntegrityError
+    try:
+        db.delete(user)
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="Cannot delete user while dependent records exist.",
+        )
     return {"success": True, "message": "User deleted"}

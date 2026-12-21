@@ -9,7 +9,14 @@ app_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
 if app_dir not in sys.path:
     sys.path.insert(0, app_dir)
 
-from app.database.session import SessionLocal
+from app.database.session import (
+    PrivilegedSessionLocal,
+    SessionLocal,
+    _cleanup_session_pool_state,
+    current_rls_bypass,
+    current_tenant_org_id,
+    system_rls_bypass,
+)
 from app.models.automation import AgentHeartbeat, ResponseExecution, PendingApproval
 from app.models.cloud import CloudAccount, ScanJob, ScanStatus
 from app.cloud.aws.scan.orchestrator import ScanOrchestrator
@@ -71,43 +78,29 @@ async def run_periodic_aws_discovery(db, organization_id=None):
         logger.error(f"Error during periodic AWS discovery check: {e}")
         db.rollback()
 
-async def automation_worker_loop():
-    logger.info("Starting Master Automation Worker Loop with Resilient Periodic AWS Sync...")
-    db = SessionLocal()
+def _open_worker_db():
+    """Open an isolated DB session for background worker ticks, preferring PrivilegedSessionLocal."""
+    factory = PrivilegedSessionLocal or SessionLocal
+    return factory()
+
+
+async def run_worker_tick(last_periodic_check: datetime) -> datetime:
+    """Execute one isolated automation worker tick and guarantee ContextVar + pool cleanup."""
+    current_tenant_org_id.set(None)
+    current_rls_bypass.set(False)
+    db = _open_worker_db()
     try:
-        # Initialize mock agent heartbeats if none exist
-        workers = ["discovery", "remediation", "threat-intel"]
-        for w in workers:
-            hb = db.query(AgentHeartbeat).filter_by(worker=w).first()
-            if not hb:
-                hb = AgentHeartbeat(
-                    id=uuid.uuid4(),
-                    worker=w,
-                    status="RUNNING",
-                    current_activity="Initializing...",
-                    organization_id=uuid.uuid4()
-                )
-                db.add(hb)
-        db.commit()
-    except Exception as e:
-        logger.error(f"Error initializing automation worker: {e}")
-        db.rollback()
-    finally:
-        db.close()
+        now = datetime.now(timezone.utc)
+        trigger_periodic_discovery = (now - last_periodic_check) > timedelta(seconds=60)
 
-    last_periodic_check = datetime.min.replace(tzinfo=timezone.utc)
-
-    while True:
-        db = SessionLocal()
-        try:
+        with system_rls_bypass(db):
             logger.info("Automation Worker tick...")
-            now = datetime.now(timezone.utc)
 
             # 1. Update Heartbeats
             heartbeats = db.query(AgentHeartbeat).all()
             for hb in heartbeats:
                 hb.last_heartbeat = now.isoformat()
-                
+
                 # Rotate activities for visual effect in UI
                 sec = now.second
                 if hb.worker == "discovery":
@@ -116,16 +109,16 @@ async def automation_worker_loop():
                     hb.current_activity = "Awaiting approval..."
                 elif hb.worker == "threat-intel":
                     hb.current_activity = "Syncing CISA feeds..."
-                    
+
                 db.add(hb)
-                
+
             # 2. Process ResponseExecutions
             executions = db.query(ResponseExecution).filter_by(status="QUEUED").all()
             for exec_item in executions:
                 logger.info(f"Picking up queued execution: {exec_item.id}")
                 exec_item.status = "RUNNING"
                 db.add(exec_item)
-                
+
             # Move RUNNING to COMPLETED
             running = db.query(ResponseExecution).filter_by(status="RUNNING").all()
             for exec_item in running:
@@ -153,19 +146,49 @@ async def automation_worker_loop():
             db.commit()
 
             # 3. Periodic AWS Cloud Discovery (Checks every 60 seconds)
-            if now - last_periodic_check > timedelta(seconds=60):
+            if trigger_periodic_discovery:
                 await run_periodic_aws_discovery(db)
                 last_periodic_check = now
-            
-            # Broadcast update to UI connected via WS
-            await ws_manager.broadcast("automation_update")
-            
-        except Exception as e:
-            logger.error(f"Error in automation worker: {e}")
-            db.rollback()
-        finally:
-            db.close()
-            
+
+        # Broadcast update to UI connected via WS outside RLS bypass
+        await ws_manager.broadcast("automation_update")
+    except Exception as e:
+        logger.error(f"Error in automation worker: {e}")
+        db.rollback()
+    finally:
+        _cleanup_session_pool_state(db)
+    return last_periodic_check
+
+
+async def automation_worker_loop():
+    logger.info("Starting Master Automation Worker Loop with Resilient Periodic AWS Sync...")
+    db = _open_worker_db()
+    try:
+        with system_rls_bypass(db):
+            # Initialize mock agent heartbeats if none exist
+            workers = ["discovery", "remediation", "threat-intel"]
+            for w in workers:
+                hb = db.query(AgentHeartbeat).filter_by(worker=w).first()
+                if not hb:
+                    hb = AgentHeartbeat(
+                        id=uuid.uuid4(),
+                        worker=w,
+                        status="RUNNING",
+                        current_activity="Initializing...",
+                        organization_id=uuid.uuid4()
+                    )
+                    db.add(hb)
+            db.commit()
+    except Exception as e:
+        logger.error(f"Error initializing automation worker: {e}")
+        db.rollback()
+    finally:
+        _cleanup_session_pool_state(db)
+
+    last_periodic_check = datetime.min.replace(tzinfo=timezone.utc)
+
+    while True:
+        last_periodic_check = await run_worker_tick(last_periodic_check)
         await asyncio.sleep(5)
 
 if __name__ == "__main__":

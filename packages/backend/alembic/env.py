@@ -11,14 +11,22 @@ from alembic import context
 config = context.config
 
 from dotenv import dotenv_values, load_dotenv
+from app.database.session import validate_isolated_test_database_url
 
 # Prioritize TEST_DATABASE_URL if present, otherwise DATABASE_URL
 env_test_path = os.path.join(os.path.dirname(__file__), "..", ".env.test")
 test_vals = dotenv_values(env_test_path) if os.path.exists(env_test_path) else {}
-db_url = os.getenv("TEST_DATABASE_URL") or test_vals.get("TEST_DATABASE_URL") or os.getenv("DATABASE_URL")
+env_test_db_url = os.getenv("TEST_DATABASE_URL")
+if env_test_db_url:
+    validate_isolated_test_database_url(env_test_db_url)
+
+db_url = env_test_db_url or test_vals.get("TEST_DATABASE_URL") or os.getenv("DATABASE_URL")
 if not db_url:
     load_dotenv(os.path.join(os.path.dirname(__file__), "..", ".env"))
     db_url = os.getenv("DATABASE_URL")
+
+if db_url and (os.getenv("ENVIRONMENT", "").lower() in ("test", "testing") or os.getenv("AEGIVION_STRICT_TEST_DB") == "1"):
+    validate_isolated_test_database_url(db_url)
 
 if db_url:
     # Alembic needs postgresql+psycopg2:// instead of postgres:// or generic postgresql://

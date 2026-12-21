@@ -1,3 +1,4 @@
+import uuid
 from typing import Optional
 
 from app.models.user import User
@@ -5,6 +6,15 @@ from app.models.role import Role
 from app.models.organization_member import OrganizationMember
 from app.models.auth_session import AuthSession
 from app.models.invitation import Invitation
+
+
+def _coerce_uuid(value):
+    if value is None or isinstance(value, uuid.UUID):
+        return value
+    try:
+        return uuid.UUID(str(value))
+    except (ValueError, TypeError, AttributeError):
+        return value
 
 
 class AuthRepository:
@@ -22,7 +32,7 @@ class AuthRepository:
         return (
             self.db
             .query(User)
-            .filter(User.id == user_id)
+            .filter(User.id == _coerce_uuid(user_id))
             .first()
         )
 
@@ -42,7 +52,7 @@ class AuthRepository:
             self.db
             .query(OrganizationMember)
             .filter(
-                OrganizationMember.user_id == user_id
+                OrganizationMember.user_id == _coerce_uuid(user_id)
             )
             .first()
         )
@@ -54,7 +64,7 @@ class AuthRepository:
         return (
             self.db
             .query(Role)
-            .filter(Role.id == role_id)
+            .filter(Role.id == _coerce_uuid(role_id))
             .first()
         )
 

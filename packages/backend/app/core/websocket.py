@@ -19,20 +19,27 @@ class ConnectionManager:
             if not self.active_connections[user_id]:
                 del self.active_connections[user_id]
             
-    async def broadcast_finding(self, finding: Dict[str, Any]):
-        """Broadcast new finding to all active users"""
-        message = {
-            "type": "new_finding",
-            "data": finding
-        }
-        message_str = json.dumps(message)
-        for user_id, connections in self.active_connections.items():
+    async def _send_to_all(self, message_str: str):
+        for user_id, connections in list(self.active_connections.items()):
             for connection in list(connections):
                 try:
                     await connection.send_text(message_str)
                 except Exception:
                     # Connection might be stale, discard it
                     self.disconnect(connection, user_id)
+
+    async def broadcast(self, message: Any):
+        """Broadcast a general notification event to all connected dashboard users."""
+        payload = {"type": message} if isinstance(message, str) else message
+        await self._send_to_all(json.dumps(payload, default=str))
+
+    async def broadcast_finding(self, finding: Dict[str, Any]):
+        """Broadcast new finding to all active users"""
+        message = {
+            "type": "new_finding",
+            "data": finding
+        }
+        await self._send_to_all(json.dumps(message))
 
 # Singleton manager
 ws_manager = ConnectionManager()

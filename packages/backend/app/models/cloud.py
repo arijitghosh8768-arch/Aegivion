@@ -2,7 +2,7 @@ import enum
 from datetime import datetime, timezone
 from sqlalchemy import Column, String, Boolean, DateTime, ForeignKey, JSON, Integer, Float
 from sqlalchemy.orm import relationship
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import JSONB, UUID
 from app.database.base import BaseModel
 from app.core.database_types import EncryptedString
 
@@ -199,7 +199,7 @@ class ScanJob(BaseModel):
 
     cloud_account_id = Column(UUID(as_uuid=True), ForeignKey("cloud_accounts.id", ondelete="CASCADE"), nullable=True)
     organization_id = Column(UUID(as_uuid=True), ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True)
-    status = Column(String(50), default="queued")
+    status = Column(String(50), default="queued", nullable=False)
     started_at = Column(DateTime(timezone=True), nullable=True)
     completed_at = Column(DateTime(timezone=True), nullable=True)
     assets_discovered = Column(Integer, default=0)
@@ -224,6 +224,7 @@ class ScanJob(BaseModel):
 class Relationship(BaseModel):
     __tablename__ = "legacy_relationships"
 
+    organization_id = Column(UUID(as_uuid=True), ForeignKey("organizations.id", ondelete="CASCADE"), nullable=True, index=True)
     source_id = Column(String(300), nullable=False)
     target_id = Column(String(300), nullable=False)
     type = Column(String(100), nullable=False)
@@ -231,6 +232,7 @@ class Relationship(BaseModel):
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
+        self.organization_id = kwargs.get("organization_id")
         self.source_id = kwargs.get("source_id")
         self.target_id = kwargs.get("target_id")
         self.type = kwargs.get("type")
@@ -239,6 +241,7 @@ class Relationship(BaseModel):
     def dict(self):
         res = super().dict()
         res.update({
+            "organization_id": str(self.organization_id) if self.organization_id else None,
             "source_id": self.source_id,
             "target_id": self.target_id,
             "type": self.type,
@@ -278,18 +281,62 @@ class AssetRelationship(BaseModel):
 class CloudIdentity(BaseModel):
     __tablename__ = "cloud_identities"
 
-    identity_id = Column(String(200), nullable=True)
-    organization_id = Column(String(200), nullable=True)
+    organization_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("organizations.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    cloud_account_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("cloud_accounts_v2.id", ondelete="SET NULL"),
+        nullable=True,
+    )
     account_id = Column(String(200), nullable=True)
-    native_id = Column(String(500), nullable=True)
+    provider = Column(String(50), nullable=False, default="aws")
+    identity_id = Column(String(200), nullable=True)
+    native_id = Column(String(500), nullable=True, index=True)
     identity_type = Column(String(100), nullable=True)
-    name = Column(String(200), nullable=True)
+    name = Column(String(300), nullable=True)
+    privilege_level = Column(String(50), nullable=True)
+    privileges = Column(JSONB, default=list, nullable=True)
+    mfa_enabled = Column(Boolean, default=False, nullable=True)
+    metadata_json = Column(JSONB, default=dict, nullable=True)
+    first_seen = Column(DateTime(timezone=True), nullable=True)
+    last_seen = Column(DateTime(timezone=True), nullable=True)
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
-        self.identity_id = kwargs.get("identity_id")
         self.organization_id = kwargs.get("organization_id")
+        self.cloud_account_id = kwargs.get("cloud_account_id")
         self.account_id = kwargs.get("account_id")
+        self.provider = kwargs.get("provider") or "aws"
+        self.identity_id = kwargs.get("identity_id")
         self.native_id = kwargs.get("native_id")
         self.identity_type = kwargs.get("identity_type")
         self.name = kwargs.get("name")
+        self.privilege_level = kwargs.get("privilege_level")
+        self.privileges = kwargs.get("privileges") if kwargs.get("privileges") is not None else []
+        self.mfa_enabled = bool(kwargs.get("mfa_enabled", False))
+        self.metadata_json = kwargs.get("metadata_json") if kwargs.get("metadata_json") is not None else {}
+        self.first_seen = kwargs.get("first_seen")
+        self.last_seen = kwargs.get("last_seen")
+
+    def dict(self):
+        return {
+            "id": str(self.id) if self.id else None,
+            "organization_id": str(self.organization_id) if self.organization_id else None,
+            "cloud_account_id": str(self.cloud_account_id) if self.cloud_account_id else None,
+            "account_id": self.account_id,
+            "provider": self.provider,
+            "identity_id": self.identity_id,
+            "native_id": self.native_id,
+            "identity_type": self.identity_type,
+            "name": self.name,
+            "privilege_level": self.privilege_level,
+            "privileges": self.privileges or [],
+            "mfa_enabled": bool(self.mfa_enabled),
+            "metadata_json": self.metadata_json or {},
+            "first_seen": self.first_seen.isoformat() if isinstance(self.first_seen, datetime) else self.first_seen,
+            "last_seen": self.last_seen.isoformat() if isinstance(self.last_seen, datetime) else self.last_seen,
+        }
