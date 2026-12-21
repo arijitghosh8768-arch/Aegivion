@@ -3,6 +3,7 @@ from typing import Dict, Any, List
 from sqlalchemy.orm import Session
 from app.core.security import get_current_user
 from app.core.tenant import get_current_organization
+from app.api.deps import require_permission
 from app.database import get_db
 from app.repositories import AssetRepository
 from app.models.cloud import AssetRelationship
@@ -10,7 +11,7 @@ from app.models.cloud import AssetRelationship
 router = APIRouter()
 
 
-@router.get("/")
+@router.get("/", dependencies=[Depends(require_permission("view_assets"))])
 def get_topology(
     current_user: Any = Depends(get_current_user),
     db: Session = Depends(get_db)

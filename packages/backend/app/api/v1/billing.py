@@ -41,7 +41,7 @@ PLAN_LIMITS: Dict[str, Dict[str, Any]] = {
 class UpgradeRequest(BaseModel):
     tier: str  # 'free', 'pro', 'enterprise'
 
-@router.get("/usage")
+@router.get("/usage", dependencies=[Depends(require_permission("view_reports"))])
 def get_usage_and_limits(
     db: Session = Depends(get_db),
     current_user: Any = Depends(get_current_user)

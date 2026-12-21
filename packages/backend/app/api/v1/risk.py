@@ -3,12 +3,13 @@ from sqlalchemy.orm import Session
 from typing import Dict, Any, List
 from app.core.security import get_current_user
 from app.core.tenant import get_current_organization
+from app.api.deps import require_permission
 from app.database import get_db
 from app.repositories import AssetRepository, FindingRepository, IncidentRepository
 
 router = APIRouter()
 
-@router.get("/intelligence")
+@router.get("/intelligence", dependencies=[Depends(require_permission("view_findings"))])
 def get_risk_intelligence(
     current_user: Dict[str, Any] = Depends(get_current_user),
     db: Session = Depends(get_db)

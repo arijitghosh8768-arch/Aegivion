@@ -4,6 +4,7 @@ from typing import Dict, Any, List, Optional
 from app.database import get_db
 from app.core.security import get_current_user
 from app.core.tenant import get_current_organization
+from app.api.deps import require_permission
 from app.repositories import AssetRepository, FindingRepository
 from app.cloud.aws.relationships.engine import RelationshipEngine
 from security.correlation.engine import CorrelationEngine, ConfidenceLevel
@@ -87,8 +88,8 @@ def _map_correlation_to_chain(corr, idx: int) -> Dict[str, Any]:
     }
 
 
-@router.get("")
-@router.get("/")
+@router.get("", dependencies=[Depends(require_permission("view_findings"))])
+@router.get("/", dependencies=[Depends(require_permission("view_findings"))])
 def get_threat_correlations(
     db: Session = Depends(get_db),
     current_user: Dict[str, Any] = Depends(get_current_user)

@@ -39,8 +39,8 @@ class ExceptionCreate(BaseModel):
 class NoteCreate(BaseModel):
     content: str
 
-@router.get("")
-@router.get("/")
+@router.get("", dependencies=[Depends(require_permission("view_findings"))])
+@router.get("/", dependencies=[Depends(require_permission("view_findings"))])
 def get_all_findings(
     current_user: Dict[str, Any] = Depends(get_current_user),
     db: Session = Depends(get_db)
@@ -120,7 +120,97 @@ def get_all_findings(
         })
     return {"findings": result}
 
-@router.get("/{finding_id}")
+@router.get("/assets", dependencies=[Depends(require_permission("view_findings"))])
+def get_all_assets(db: Session = Depends(get_db), current_user: Dict[str, Any] = Depends(get_current_user)):
+    user_org_id = current_user.get("organization_id") if isinstance(current_user, dict) else getattr(current_user, "organization_id", None)
+
+    assets_query = db.query(CloudAsset)
+    enabled_providers = None
+    if user_org_id:
+        assets_query = assets_query.filter(CloudAsset.organization_id == user_org_id)
+        try:
+            from app.models.organization import Organization
+            org_obj = db.query(Organization).filter(Organization.id == uuid.UUID(str(user_org_id))).first()
+            if org_obj and org_obj.settings and org_obj.settings.get("enabled_cloud_providers"):
+                enabled_providers = [p.lower() for p in org_obj.settings.get("enabled_cloud_providers")]
+        except Exception:
+            pass
+
+    assets = assets_query.all()
+    if enabled_providers:
+        assets = [a for a in assets if (a.provider.value.lower() if hasattr(a.provider, 'value') else str(a.provider).lower()) in enabled_providers]
+
+    result = []
+    for asset in assets:
+        result.append({
+            "id": str(asset.id),
+            "resource_id": asset.resource_id,
+            "name": asset.name,
+            "type": asset.type,
+            "region": asset.region,
+            "provider": asset.provider.value if hasattr(asset.provider, 'value') else str(asset.provider),
+            "environment": getattr(asset, "environment", "DEVELOPMENT"),
+            "owner": getattr(asset, "owner", "UNKNOWN"),
+            "department": getattr(asset, "department", "UNKNOWN"),
+            "application": getattr(asset, "application", "UNKNOWN"),
+            "data_sensitivity": getattr(asset, "data_sensitivity", "UNKNOWN"),
+            "business_criticality": getattr(asset, "business_criticality", "UNKNOWN")
+        })
+    return {"assets": result}
+
+@router.get("/assets/{asset_id}/context", dependencies=[Depends(require_permission("view_findings"))])
+def get_asset_context(asset_id: str, db: Session = Depends(get_db), current_user: Dict[str, Any] = Depends(get_current_user)):
+    """Retrieve full asset context and business criticality values (M1 context API)"""
+    asset = db.query(CloudAsset).filter(CloudAsset.resource_id == asset_id).first()
+    if not asset:
+        raise HTTPException(status_code=404, detail="Asset not found")
+
+    user_org_id = current_user.get("organization_id") if isinstance(current_user, dict) else getattr(current_user, "organization_id", None)
+    if user_org_id and str(getattr(asset, 'organization_id', '')) != str(user_org_id) and getattr(asset, 'organization_id', None) is not None:
+        raise HTTPException(status_code=403, detail="Not authorized to access this asset")
+
+    return {
+        "asset_id": asset.resource_id,
+        "environment": getattr(asset, "environment", "DEVELOPMENT"),
+        "owner": getattr(asset, "owner", "UNKNOWN"),
+        "department": getattr(asset, "department", "UNKNOWN"),
+        "application": getattr(asset, "application", "UNKNOWN"),
+        "data_sensitivity": getattr(asset, "data_sensitivity", "UNKNOWN"),
+        "business_criticality": getattr(asset, "business_criticality", "UNKNOWN")
+    }
+
+@router.patch("/assets/{asset_id}/context", dependencies=[Depends(require_permission("manage_assets"))])
+def update_asset_context(
+    asset_id: str,
+    environment: Optional[str] = None,
+    owner: Optional[str] = None,
+    department: Optional[str] = None,
+    application: Optional[str] = None,
+    data_sensitivity: Optional[str] = None,
+    business_criticality: Optional[str] = None,
+    db: Session = Depends(get_db),
+    current_user: Dict[str, Any] = Depends(get_current_user)
+):
+    """Audit-trail authorization log updating target asset context (M1 Context update)"""
+    asset = db.query(CloudAsset).filter(CloudAsset.resource_id == asset_id).first()
+    if not asset:
+        raise HTTPException(status_code=404, detail="Asset not found")
+
+    user_org_id = current_user.get("organization_id") if isinstance(current_user, dict) else getattr(current_user, "organization_id", None)
+    if user_org_id and str(getattr(asset, 'organization_id', '')) != str(user_org_id) and getattr(asset, 'organization_id', None) is not None:
+        raise HTTPException(status_code=403, detail="Not authorized to access this asset")
+
+    if environment: asset.environment = environment
+    if owner: asset.owner = owner
+    if department: asset.department = department
+    if application: asset.application = application
+    if data_sensitivity: asset.data_sensitivity = data_sensitivity
+    if business_criticality: asset.business_criticality = business_criticality
+
+    db.commit()
+    return {"success": True}
+
+@router.get("/{finding_id}", dependencies=[Depends(require_permission("view_findings"))])
 def get_finding_detail(finding_id: str, db: Session = Depends(get_db), current_user: Dict[str, Any] = Depends(get_current_user)):
 
     user_org_id = get_current_organization(current_user, db)
@@ -370,97 +460,7 @@ def approve_finding_exception(finding_id: str, ext_id: str, db: Session = Depend
     db.commit()
     return {"success": True, "status": "suppressed"}
 
-@router.get("/assets")
-def get_all_assets(db: Session = Depends(get_db), current_user: Dict[str, Any] = Depends(get_current_user)):
-    user_org_id = current_user.get("organization_id") if isinstance(current_user, dict) else getattr(current_user, "organization_id", None)
-    
-    assets_query = db.query(CloudAsset)
-    enabled_providers = None
-    if user_org_id:
-        assets_query = assets_query.filter(CloudAsset.organization_id == user_org_id)
-        try:
-            from app.models.organization import Organization
-            org_obj = db.query(Organization).filter(Organization.id == uuid.UUID(str(user_org_id))).first()
-            if org_obj and org_obj.settings and org_obj.settings.get("enabled_cloud_providers"):
-                enabled_providers = [p.lower() for p in org_obj.settings.get("enabled_cloud_providers")]
-        except Exception:
-            pass
-
-    assets = assets_query.all()
-    if enabled_providers:
-        assets = [a for a in assets if (a.provider.value.lower() if hasattr(a.provider, 'value') else str(a.provider).lower()) in enabled_providers]
-        
-    result = []
-    for asset in assets:
-        result.append({
-            "id": str(asset.id),
-            "resource_id": asset.resource_id,
-            "name": asset.name,
-            "type": asset.type,
-            "region": asset.region,
-            "provider": asset.provider.value if hasattr(asset.provider, 'value') else str(asset.provider),
-            "environment": getattr(asset, "environment", "DEVELOPMENT"),
-            "owner": getattr(asset, "owner", "UNKNOWN"),
-            "department": getattr(asset, "department", "UNKNOWN"),
-            "application": getattr(asset, "application", "UNKNOWN"),
-            "data_sensitivity": getattr(asset, "data_sensitivity", "UNKNOWN"),
-            "business_criticality": getattr(asset, "business_criticality", "UNKNOWN")
-        })
-    return {"assets": result}
-
-@router.get("/assets/{asset_id}/context")
-def get_asset_context(asset_id: str, db: Session = Depends(get_db), current_user: Dict[str, Any] = Depends(get_current_user)):
-    """Retrieve full asset context and business criticality values (M1 context API)"""
-    asset = db.query(CloudAsset).filter(CloudAsset.resource_id == asset_id).first()
-    if not asset:
-        raise HTTPException(status_code=404, detail="Asset not found")
-        
-    user_org_id = current_user.get("organization_id") if isinstance(current_user, dict) else getattr(current_user, "organization_id", None)
-    if user_org_id and str(getattr(asset, 'organization_id', '')) != str(user_org_id) and getattr(asset, 'organization_id', None) is not None:
-        raise HTTPException(status_code=403, detail="Not authorized to access this asset")
-        
-    return {
-        "asset_id": asset.resource_id,
-        "environment": getattr(asset, "environment", "DEVELOPMENT"),
-        "owner": getattr(asset, "owner", "UNKNOWN"),
-        "department": getattr(asset, "department", "UNKNOWN"),
-        "application": getattr(asset, "application", "UNKNOWN"),
-        "data_sensitivity": getattr(asset, "data_sensitivity", "UNKNOWN"),
-        "business_criticality": getattr(asset, "business_criticality", "UNKNOWN")
-    }
-
-@router.patch("/assets/{asset_id}/context", dependencies=[Depends(require_permission("manage_assets"))])
-def update_asset_context(
-    asset_id: str,
-    environment: Optional[str] = None,
-    owner: Optional[str] = None,
-    department: Optional[str] = None,
-    application: Optional[str] = None,
-    data_sensitivity: Optional[str] = None,
-    business_criticality: Optional[str] = None,
-    db: Session = Depends(get_db),
-    current_user: Dict[str, Any] = Depends(get_current_user)
-):
-    """Audit-trail authorization log updating target asset context (M1 Context update)"""
-    asset = db.query(CloudAsset).filter(CloudAsset.resource_id == asset_id).first()
-    if not asset:
-        raise HTTPException(status_code=404, detail="Asset not found")
-        
-    user_org_id = current_user.get("organization_id") if isinstance(current_user, dict) else getattr(current_user, "organization_id", None)
-    if user_org_id and str(getattr(asset, 'organization_id', '')) != str(user_org_id) and getattr(asset, 'organization_id', None) is not None:
-        raise HTTPException(status_code=403, detail="Not authorized to access this asset")
-        
-    if environment: asset.environment = environment
-    if owner: asset.owner = owner
-    if department: asset.department = department
-    if application: asset.application = application
-    if data_sensitivity: asset.data_sensitivity = data_sensitivity
-    if business_criticality: asset.business_criticality = business_criticality
-    
-    db.commit()
-    return {"success": True}
-
-@router.get("/{finding_id}/history")
+@router.get("/{finding_id}/history", dependencies=[Depends(require_permission("view_findings"))])
 def get_finding_history_occurrences(finding_id: str, db: Session = Depends(get_db), current_user: Dict[str, Any] = Depends(get_current_user)):
     """Retrieve occurrence deduplication tracking updates and lifecycle timelines (M2/M4 timelines)"""
     user_org_id = get_current_organization(current_user, db)

@@ -134,7 +134,7 @@ def rotate_aws_external_id(
     }
 
 
-@router.get("")
+@router.get("", dependencies=[Depends(require_permission("view_assets"))])
 def list_cloud_accounts(
     current_user: Dict[str, Any] = Depends(get_current_user),
     db: Session = Depends(get_db)

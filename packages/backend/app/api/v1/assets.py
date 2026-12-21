@@ -3,11 +3,12 @@ from typing import Dict, Any, List
 from app.database import get_db
 from app.core.security import get_current_user
 from app.core.tenant import get_current_organization
+from app.api.deps import require_permission
 from app.repositories import AssetRepository
 
 router = APIRouter()
 
-@router.get("")
+@router.get("", dependencies=[Depends(require_permission("view_assets"))])
 def list_assets(
     provider: str = Query(None),
     resource_type: str = Query(None),
@@ -39,7 +40,7 @@ def list_assets(
         # Graceful fallback if table is not fully set up yet
         return {"assets": [], "error": str(e), "message": "Database may not exist yet"}
 
-@router.get("/{asset_id}")
+@router.get("/{asset_id}", dependencies=[Depends(require_permission("view_assets"))])
 def get_asset(
     asset_id: str,
     db = Depends(get_db),

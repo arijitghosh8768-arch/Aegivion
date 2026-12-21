@@ -4,6 +4,7 @@ from typing import Dict, Any, List, Optional
 from app.database import get_db
 from app.core.security import get_current_user
 from app.core.tenant import get_current_organization
+from app.api.deps import require_permission
 from app.repositories import ComplianceRepository
 from app.models.compliance import ComplianceControlResult, ComplianceStatus
 from security.models.finding import Finding
@@ -13,7 +14,7 @@ import uuid
 
 router = APIRouter()
 
-@router.get("/summary")
+@router.get("/summary", dependencies=[Depends(require_permission("view_findings"))])
 def get_compliance_summary(
     db: Session = Depends(get_db),
     current_user: Any = Depends(get_current_user)
@@ -70,7 +71,7 @@ def get_compliance_summary(
         }
     }
 
-@router.get("/controls/{control_code}")
+@router.get("/controls/{control_code}", dependencies=[Depends(require_permission("view_findings"))])
 def get_control_detail(
     control_code: str,
     db: Session = Depends(get_db),
@@ -90,7 +91,7 @@ def get_control_detail(
         
     return control.dict()
 
-@router.post("/controls/{control_code}/explain")
+@router.post("/controls/{control_code}/explain", dependencies=[Depends(require_permission("use_ai_assistant"))])
 async def explain_compliance_control(
     control_code: str,
     db: Session = Depends(get_db),

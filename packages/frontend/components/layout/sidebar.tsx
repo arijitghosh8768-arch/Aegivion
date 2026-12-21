@@ -11,6 +11,7 @@ import { NAV_SECTIONS } from "@/components/layout/nav";
 import { useAppStore } from "@/lib/store";
 import { fetchApi } from "@/lib/api-client";
 import { computeSecurityPosture } from "@/lib/security-posture";
+import { canAccessNavItem, isAdminRole } from "@/lib/nav-permissions";
 import {
   Tooltip,
   TooltipContent,
@@ -143,14 +144,12 @@ export function Sidebar({ mobileOpen, onCloseMobile }: { mobileOpen: boolean; on
       {/* Nav */}
       <nav className="flex-1 overflow-y-auto px-2.5 pb-1 pt-1">
         {NAV_SECTIONS.map((section) => {
-          const isAdmin = displayRole.toLowerCase().includes("admin");
+          const isAdmin = isAdminRole(displayRole);
           if (section.label === "Admin" && !isAdmin) return null;
-          
-          const filteredItems = section.items.filter(item => {
-            if (item.title === "Cloud Accounts" && !isAdmin) return false;
-            if (item.href === "/admin" && displayRole.toLowerCase() !== "super admin" && displayRole.toLowerCase() !== "superadmin") return false;
-            return true;
-          });
+
+          const filteredItems = section.items.filter((item) =>
+            canAccessNavItem(item.href, displayRole)
+          );
           
           if (filteredItems.length === 0) return null;
 

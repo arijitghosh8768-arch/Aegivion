@@ -67,7 +67,7 @@ If you answer, output a JSON object:
 import time
 import structlog
 from app.core.metrics import api_requests_total, ai_requests_total, api_request_duration_seconds, ai_request_duration_seconds
-from app.api.deps import get_current_user
+from app.api.deps import get_current_user, require_permission
 from app.models.user import User
 
 logger = structlog.get_logger(__name__)
@@ -75,7 +75,7 @@ logger = structlog.get_logger(__name__)
 from sqlalchemy.orm import Session
 from app.database import get_db
 
-@router.post("/chat", response_model=ChatResponse)
+@router.post("/chat", response_model=ChatResponse, dependencies=[Depends(require_permission("use_ai_assistant"))])
 @limiter.limit("10/minute")
 async def chat_endpoint(request: Request, body: ChatRequest, current_user: Any = Depends(get_current_user), db: Session = Depends(get_db)):
     start_time = time.time()

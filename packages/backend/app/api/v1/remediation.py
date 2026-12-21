@@ -7,25 +7,27 @@ from app.models.cloud import CloudAsset
 from app.cloud.aws.relationships.engine import RelationshipEngine
 from security.correlation.engine import CorrelationEngine
 from ai.services.action_planner import ActionPlanner
-from datetime import datetime
+from datetime import datetime, timezone
 from app.core.security import get_current_user
 from app.core.tenant import get_current_organization
 from app.api.deps import require_permission
 
 router = APIRouter()
 
-@router.get("/actions")
+@router.get("/actions", dependencies=[Depends(require_permission("view_findings"))])
 def get_prioritized_actions(
     db: Session = Depends(get_db),
     current_user: Any = Depends(get_current_user)
 ):
     """Generate prioritized actions from current findings, assets, and correlations"""
+    user_org_id = get_current_organization(current_user, db)
     real_findings = []
     real_assets = []
     
-    # 1. Fetch real findings from DB
+    # 1. Fetch real tenant-isolated findings & assets from DB
     try:
-        real_findings_db = db.query(Finding).all()
+        from app.repositories import FindingRepository, AssetRepository
+        real_findings_db = FindingRepository(db).get_by_organization(user_org_id)
         for f_db in real_findings_db:
             real_findings.append({
                 "finding_id": str(f_db.id),
@@ -43,7 +45,7 @@ def get_prioritized_actions(
                 "evidence": f_db.evidence or {}
             })
             
-        real_assets_db = db.query(CloudAsset).all()
+        real_assets_db = AssetRepository(db).get_by_organization(user_org_id)
         for a_db in real_assets_db:
             real_assets.append({
                 "asset_id": a_db.resource_id,
@@ -153,7 +155,7 @@ def get_prioritized_actions(
     
     return action_plan.to_dict()
 
-@router.get("/attack-paths/{path_id}/remediations")
+@router.get("/attack-paths/{path_id}/remediations", dependencies=[Depends(require_permission("view_findings"))])
 def get_path_remediations(
     path_id: str,
     current_user: Any = Depends(get_current_user)
@@ -241,7 +243,7 @@ def validate_remediation(
         
     return val.dict()
 
-@router.get("/remediations/{remediation_id}/validation")
+@router.get("/remediations/{remediation_id}/validation", dependencies=[Depends(require_permission("view_findings"))])
 def get_remediation_validation_status(
     remediation_id: str,
     db: Session = Depends(get_db),
@@ -273,19 +275,27 @@ from app.services.remediation_allowlist import RemediationAllowlistService
 from fastapi import HTTPException, status
 import uuid
 
-@router.get("/plans")
+@router.get("/plans", dependencies=[Depends(require_permission("view_findings"))])
 def list_remediation_plans(
     db: Session = Depends(get_db),
     current_user: Any = Depends(get_current_user)
 ):
     """List all remediation plans and associated actions for the current tenant."""
-    user_org_id = current_user.get("organization_id") if isinstance(current_user, dict) else getattr(current_user, "organization_id", None)
-    if not user_org_id:
-        user_org_id = get_current_organization(current_user, db)
+    user_org_id = get_current_organization(current_user, db)
+    try:
+        org_uuid = uuid.UUID(str(user_org_id))
+    except ValueError:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid organization ID.",
+        )
 
-    plans = db.query(RemediationPlan).filter(
-        RemediationPlan.organization_id == user_org_id
-    ).order_by(RemediationPlan.created_at.desc()).all()
+    plans = (
+        db.query(RemediationPlanModel)
+        .filter(RemediationPlanModel.organization_id == org_uuid)
+        .order_by(RemediationPlanModel.created_at.desc())
+        .all()
+    )
 
     now = datetime.now(timezone.utc)
     res = []
@@ -372,7 +382,7 @@ def create_remediation_plan(
         )
 
     # 3. Create RemediationPlan and RemediationAction in DB
-    from datetime import datetime, timezone, timedelta
+    from datetime import datetime, timezone, timezone, timedelta
     plan_id = uuid.uuid4()
     expires_at = datetime.now(timezone.utc) + timedelta(hours=2)
     plan = RemediationPlanModel(
@@ -417,7 +427,7 @@ def approve_remediation_plan(
     current_user: Any = Depends(get_current_user)
 ):
     """Approve a proposed remediation plan (Admin/manage_automation permission required)"""
-    from datetime import datetime, timezone
+    from datetime import datetime, timezone, timezone
     user_org_id = current_user.get("organization_id") if isinstance(current_user, dict) else getattr(current_user, "organization_id", None)
     if not user_org_id:
         user_org_id = get_current_organization(current_user, db)
@@ -493,7 +503,7 @@ def reject_remediation_plan(
     current_user: Any = Depends(get_current_user)
 ):
     """Reject a proposed remediation plan (Admin/manage_automation permission required)"""
-    from datetime import datetime, timezone
+    from datetime import datetime, timezone, timezone
     user_org_id = current_user.get("organization_id") if isinstance(current_user, dict) else getattr(current_user, "organization_id", None)
     if not user_org_id:
         user_org_id = get_current_organization(current_user, db)

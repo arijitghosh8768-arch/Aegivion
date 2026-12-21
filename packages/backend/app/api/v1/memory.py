@@ -6,12 +6,13 @@ from datetime import datetime, timedelta
 from app.database import get_db
 from app.core.security import get_current_user
 from app.core.tenant import get_current_organization
+from app.api.deps import require_permission
 from app.repositories import IncidentRepository
 
 router = APIRouter()
 
-@router.get("")
-@router.get("/")
+@router.get("", dependencies=[Depends(require_permission("view_findings"))])
+@router.get("/", dependencies=[Depends(require_permission("view_findings"))])
 def get_security_memory(
     db: Session = Depends(get_db),
     current_user: Dict[str, Any] = Depends(get_current_user)

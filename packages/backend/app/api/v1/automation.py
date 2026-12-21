@@ -20,7 +20,7 @@ class RuleCreateRequest(BaseModel):
     trigger: str
     action: str
 
-@router.get("/rules")
+@router.get("/rules", dependencies=[Depends(require_permission("manage_automation"))])
 def list_rules(db: Session = Depends(get_db), current_user: Any = Depends(get_current_user)):
     user_org_id = get_current_organization(current_user, db)
     rules = db.query(Runbook).filter(Runbook.organization_id == user_org_id).all()
@@ -63,7 +63,7 @@ def toggle_rule(rule_id: str, db: Session = Depends(get_db), current_user: Any =
     db.commit()
     return rule.dict()
 
-@router.get("/overview")
+@router.get("/overview", dependencies=[Depends(require_permission("manage_automation"))])
 def get_automation_overview(db: Session = Depends(get_db), current_user: Any = Depends(get_current_user)):
     user_org_id = get_current_organization(current_user, db)
 
@@ -81,7 +81,7 @@ def get_automation_overview(db: Session = Depends(get_db), current_user: Any = D
         "success_rate": 100.0 if total_runs > 0 else 0.0
     }
 
-@router.get("/agent/status")
+@router.get("/agent/status", dependencies=[Depends(require_permission("manage_automation"))])
 def get_agent_status(db: Session = Depends(get_db), current_user: Any = Depends(get_current_user)):
     user_org_id = get_current_organization(current_user, db)
 
@@ -116,13 +116,13 @@ def get_agent_status(db: Session = Depends(get_db), current_user: Any = Depends(
         "workers": workers
     }
 
-@router.get("/executions")
+@router.get("/executions", dependencies=[Depends(require_permission("manage_automation"))])
 def get_executions(db: Session = Depends(get_db), current_user: Any = Depends(get_current_user)):
     user_org_id = get_current_organization(current_user, db)
     executions = OrmBaseModel.find(db, "responseexecutions", {"organization_id": user_org_id})
     return {"executions": [e for e in executions]}
 
-@router.get("/approvals")
+@router.get("/approvals", dependencies=[Depends(require_permission("manage_automation"))])
 def get_approvals(db: Session = Depends(get_db), current_user: Any = Depends(get_current_user)):
     user_org_id = get_current_organization(current_user, db)
     approvals = OrmBaseModel.find(db, "pendingapprovals", {"organization_id": user_org_id})
