@@ -16,7 +16,7 @@ from app.database.supabase_client import supabase
 from app.cloud.aws.sync import AWSCloudSync
 from app.cloud.aws import client as aws_client
 from app.cloud.aws.client import AWSSessionError, get_base_aws_identity
-from app.api.deps import require_permission
+from app.api.deps import require_permission, log_audit_action
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -151,11 +151,20 @@ def list_cloud_accounts(
             db.query(CloudAccountV2)
             .filter(
                 CloudAccountV2.organization_id == org_uuid,
-                CloudAccountV2.connection_status != "pending",
+                CloudAccountV2.connection_status.notin_(["pending", "disconnected"]),
+                CloudAccountV2.is_active == True,
             )
             .all()
         )
-        v1_accounts = db.query(CloudAccount).filter(CloudAccount.organization_id == org_uuid).all()
+        v1_accounts = (
+            db.query(CloudAccount)
+            .filter(
+                CloudAccount.organization_id == org_uuid,
+                CloudAccount.status != "disconnected",
+                CloudAccount.is_active == True,
+            )
+            .all()
+        )
 
         v1_by_id = {str(getattr(acc, "id", "")): acc for acc in v1_accounts}
         v2_ids = {str(getattr(acc, "id", "")) for acc in v2_accounts}
@@ -278,8 +287,16 @@ def add_cloud_account(
     plan_key = (org.subscription_plan or "free").lower() if org else "free"
     max_allowed = PLAN_LIMITS.get(plan_key, PLAN_LIMITS["free"])["max_cloud_accounts"]
 
-    # Count existing cloud accounts for tenant in PostgreSQL
-    current_count = db.query(CloudAccount).filter(CloudAccount.organization_id == user_org_id).count()
+    # Count existing active cloud accounts for tenant in PostgreSQL
+    current_count = (
+        db.query(CloudAccount)
+        .filter(
+            CloudAccount.organization_id == user_org_id,
+            CloudAccount.status != "disconnected",
+            CloudAccount.is_active == True,
+        )
+        .count()
+    )
     is_same_role_reconnect = bool(
         account_data.get("role_arn")
         and db.query(CloudAccount)
@@ -523,9 +540,11 @@ def add_cloud_account(
 
         if existing_v1 is not None:
             existing_v1.name = name
+            existing_v1.aws_region = account_data.get("default_region", existing_v1.aws_region or "us-east-1")
             existing_v1.role_arn = role_arn
             existing_v1.external_id = external_id
             existing_v1.status = "SYNCING"
+            existing_v1.is_active = True
             existing_v1.last_error = None
             new_account = {
                 "id": str(existing_v1.id),
@@ -584,6 +603,7 @@ def add_cloud_account(
                     existing_v2.name = name
                     existing_v2.default_region = account_data.get("default_region", "us-east-1")
                     existing_v2.connection_status = "connected"
+                    existing_v2.is_active = True
                     existing_v2.role_arn = role_arn
                     existing_v2.external_id = external_id
                     existing_v2.last_error = None
@@ -741,6 +761,10 @@ def sync_cloud_account(
     if not target:
         raise HTTPException(status_code=404, detail="Cloud account not found for this organization.")
 
+    target_status = str(getattr(target, "connection_status", None) or getattr(target, "status", "")).lower()
+    if target_status == "disconnected" or getattr(target, "is_active", True) is False:
+        raise HTTPException(status_code=400, detail="Cloud account is disconnected. Reconnect it before syncing.")
+
     provider = str(getattr(target, "provider", "aws")).lower()
     if provider != "aws":
         raise HTTPException(status_code=400, detail=f"On-demand sync for provider '{provider}' is not supported yet.")
@@ -775,4 +799,198 @@ def sync_cloud_account(
         "status": "HEALTHY",
         "assets_discovered": sync_worker.last_assets_discovered,
         "per_service": sync_worker.per_service_counts,
+    }
+
+
+@router.delete(
+    "/{account_id}",
+    dependencies=[
+        Depends(require_permission("manage_assets")),
+        Depends(require_permission("manage_org")),
+    ],
+)
+def disconnect_cloud_account(
+    account_id: str,
+    current_user: Dict[str, Any] = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """
+    Safely disconnect a cloud account from Aegivion without modifying AWS resources
+    or cascade-deleting historical assets, findings, scan jobs, or reports.
+    """
+    user_org_id = get_current_organization(current_user, db)
+
+    try:
+        acc_uuid = uuid.UUID(str(account_id))
+        org_uuid = uuid.UUID(str(user_org_id))
+    except (ValueError, TypeError):
+        raise HTTPException(status_code=400, detail="Invalid cloud account ID format.")
+
+    from app.models.cloud_account import CloudAccountV2
+    from app.models.cloud import CloudAccount, CloudAsset, ScanJob
+    from app.models.finding import Finding
+    from app.models.reports import GeneratedReport
+    from app.services.security_audit_service import log_security_event
+
+    v2_target = (
+        db.query(CloudAccountV2)
+        .filter(
+            CloudAccountV2.id == acc_uuid,
+            CloudAccountV2.organization_id == org_uuid,
+            CloudAccountV2.connection_status != "pending",
+        )
+        .first()
+    )
+    v1_target = (
+        db.query(CloudAccount)
+        .filter(
+            CloudAccount.id == acc_uuid,
+            CloudAccount.organization_id == org_uuid,
+        )
+        .first()
+    )
+
+    if not v2_target and not v1_target:
+        raise HTTPException(status_code=404, detail="Cloud account not found for this organization.")
+
+    target_provider = str(
+        getattr(v2_target, "provider", None) or getattr(v1_target, "provider", "aws")
+    ).lower()
+    provider_account_id = (
+        getattr(v2_target, "account_id", None)
+        or getattr(v1_target, "provider_account_id", None)
+    )
+
+    matching_v2 = [v2_target] if v2_target else []
+    matching_v1 = [v1_target] if v1_target else []
+
+    if provider_account_id and not str(provider_account_id).startswith("pending-"):
+        sibling_v2 = (
+            db.query(CloudAccountV2)
+            .filter(
+                CloudAccountV2.organization_id == org_uuid,
+                CloudAccountV2.provider == target_provider,
+                CloudAccountV2.account_id == str(provider_account_id),
+                CloudAccountV2.connection_status != "pending",
+            )
+            .all()
+        )
+        sibling_v1 = (
+            db.query(CloudAccount)
+            .filter(
+                CloudAccount.organization_id == org_uuid,
+                CloudAccount.provider_account_id == str(provider_account_id),
+            )
+            .all()
+        )
+        seen_v2 = {row.id for row in matching_v2}
+        for row in sibling_v2:
+            if row.id not in seen_v2:
+                matching_v2.append(row)
+                seen_v2.add(row.id)
+        seen_v1 = {row.id for row in matching_v1}
+        for row in sibling_v1:
+            if row.id not in seen_v1 and str(getattr(row, "provider", "")).lower() == target_provider:
+                matching_v1.append(row)
+                seen_v1.add(row.id)
+
+    has_active = any(
+        getattr(r, "is_active", True) is not False
+        and str(getattr(r, "connection_status", "")).lower() != "disconnected"
+        for r in matching_v2
+    ) or any(
+        getattr(r, "is_active", True) is not False
+        and str(getattr(r, "status", "")).lower() != "disconnected"
+        for r in matching_v1
+    )
+    if not has_active:
+        raise HTTPException(status_code=404, detail="Cloud account is already disconnected.")
+
+    # Count preserved historical records safely without deleting them
+    v2_ids = [r.id for r in matching_v2]
+    v1_ids = [r.id for r in matching_v1]
+    assets_preserved = 0
+    scan_jobs_preserved = 0
+    findings_preserved = 0
+    reports_preserved = 0
+    try:
+        if v2_ids:
+            assets_preserved = db.query(CloudAsset).filter(CloudAsset.account_id.in_(v2_ids)).count()
+        if v1_ids:
+            scan_jobs_preserved = db.query(ScanJob).filter(ScanJob.cloud_account_id.in_(v1_ids)).count()
+        findings_preserved = db.query(Finding).filter(Finding.organization_id == org_uuid).count()
+        reports_preserved = db.query(GeneratedReport).filter(GeneratedReport.organization_id == org_uuid).count()
+    except SQLAlchemyError as exc:
+        logger.warning("Dependent record count check partial during disconnect: %s", type(exc).__name__)
+
+    try:
+        for row in matching_v2:
+            row.connection_status = "disconnected"
+            row.is_active = False
+            row.role_arn = None
+            row.external_id = None
+            row.last_error = None
+
+        for row in matching_v1:
+            row.status = "disconnected"
+            row.is_active = False
+            row.role_arn = None
+            row.external_id = None
+            row.aws_access_key_id = None
+            row.aws_secret_access_key = None
+            row.last_error = None
+
+        db.commit()
+    except SQLAlchemyError as exc:
+        db.rollback()
+        logger.exception("Failed to disconnect cloud account %s for org %s", acc_uuid, org_uuid)
+        raise HTTPException(status_code=500, detail="Failed to disconnect cloud account.") from exc
+
+    actor_id = str(
+        current_user.get("user_id") or current_user.get("id") or current_user.get("sub") or "unknown"
+        if isinstance(current_user, dict)
+        else getattr(current_user, "id", "unknown")
+    )
+    log_audit_action(
+        action="CLOUD_ACCOUNT_DISCONNECTED",
+        resource_type="cloud_account",
+        resource_id=str(acc_uuid),
+        user_id=actor_id,
+        org_id=str(org_uuid),
+        details={
+            "provider": target_provider,
+            "provider_account_id": str(provider_account_id) if provider_account_id else None,
+            "aws_resources_modified": False,
+        },
+    )
+    log_security_event(
+        db=db,
+        event_type="RESOURCE_MODIFIED",
+        action="CLOUD_ACCOUNT_DISCONNECTED",
+        organization_id=str(org_uuid),
+        account_id=str(acc_uuid),
+        provider=target_provider,
+        actor={"user_id": actor_id},
+        target={"cloud_account_id": str(acc_uuid), "provider_account_id": provider_account_id},
+        metadata={"aws_resources_modified": False, "preserved_assets": assets_preserved},
+    )
+
+    return {
+        "success": True,
+        "account_id": str(acc_uuid),
+        "provider": target_provider,
+        "provider_account_id": str(provider_account_id) if provider_account_id else None,
+        "status": "disconnected",
+        "aws_resources_modified": False,
+        "preserved_records": {
+            "assets": assets_preserved,
+            "findings": findings_preserved,
+            "scan_jobs": scan_jobs_preserved,
+            "reports": reports_preserved,
+        },
+        "message": (
+            "Cloud account disconnected from Aegivion. "
+            "No AWS resources, IAM roles, policies, or data in AWS were modified or deleted, "
+            "and historical findings, assets, and reports remain preserved."
+        ),
     }

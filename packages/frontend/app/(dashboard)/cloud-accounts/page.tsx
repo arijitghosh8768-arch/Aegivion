@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { motion } from "framer-motion";
-import { Plus, RefreshCw, ArrowRight, CheckCircle2, Loader2, Copy, Check } from "lucide-react";
+import { Plus, RefreshCw, ArrowRight, CheckCircle2, Loader2, Copy, Check, Unplug, AlertTriangle } from "lucide-react";
 import { PageHeader } from "@/components/shared/page-header";
 import { ProviderMark } from "@/components/shared/provider-mark";
 import { StatusPill } from "@/components/shared/severity";
@@ -23,6 +23,8 @@ import type { CloudAccount, ProviderId } from "@/lib/types";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { fetchApi } from "@/lib/api-client";
 import { invalidateAllCloudQueries } from "@/lib/query-invalidation";
+import { useAppStore } from "@/lib/store";
+import { isAdminRole } from "@/lib/nav-permissions";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 
@@ -54,7 +56,11 @@ export default function CloudAccountsPage() {
   const [connectError, setConnectError] = useState<string | null>(null);
   const [scanFeedback, setScanFeedback] = useState<{ type: "success" | "error"; message: string } | null>(null);
   const [copiedField, setCopiedField] = useState<string | null>(null);
+  const [disconnectTarget, setDisconnectTarget] = useState<CloudAccountCard | null>(null);
+  const [disconnectError, setDisconnectError] = useState<string | null>(null);
 
+  const user = useAppStore((s) => s.user);
+  const isAdmin = isAdminRole(user?.role || "");
   const queryClient = useQueryClient();
 
   const handleCopy = (text: string, field: string) => {
@@ -286,6 +292,34 @@ export default function CloudAccountsPage() {
     },
   });
 
+  const disconnectMutation = useMutation({
+    mutationFn: (id: string) =>
+      fetchApi<{ success: boolean; message?: string }>(`/v1/cloud-accounts/${id}`, {
+        method: "DELETE",
+      }),
+    onMutate: () => {
+      setDisconnectError(null);
+      setScanFeedback(null);
+    },
+    onSuccess: (res) => {
+      invalidateAllCloudQueries(queryClient);
+      queryClient.invalidateQueries({ queryKey: ["aws_setup_context"] });
+      const closedName = disconnectTarget?.name || "Cloud account";
+      setDisconnectTarget(null);
+      setScanFeedback({
+        type: "success",
+        message:
+          res?.message ||
+          `${closedName} disconnected from Aegivion. Your AWS account and resources remain untouched.`,
+      });
+    },
+    onError: (error: Error) => {
+      const msg = error.message || "Failed to disconnect cloud account.";
+      setDisconnectError(msg);
+      setScanFeedback({ type: "error", message: `Disconnect failed: ${msg}` });
+    },
+  });
+
   const runScan = (id: string) => {
     if (scanning !== null) return;
     setScanning(id);
@@ -336,7 +370,7 @@ export default function CloudAccountsPage() {
           { label: "Total accounts", value: total },
           { label: "Connected", value: connected, tint: "text-success" },
           { label: "Critical findings", value: critical, tint: "text-destructive" },
-          { label: "Avg health", value: `${avgHealth}%`, tint: "text-primary" },
+          { label: "Avg health", value: avgHealth, suffix: "%", tint: "text-primary" },
         ].map((s, i) => (
           <motion.div
             key={s.label}
@@ -347,8 +381,7 @@ export default function CloudAccountsPage() {
           >
             <div className="text-xs font-medium text-muted-foreground">{s.label}</div>
             <div className={cn("mt-1 text-2xl font-bold tracking-tight tabular-nums", s.tint)}>
-              <CountUp value={typeof s.value === "number" ? s.value : 0} />
-              {typeof s.value === "string" ? s.value : ""}
+              <CountUp value={s.value} suffix={s.suffix} />
             </div>
           </motion.div>
         ))}
@@ -410,14 +443,31 @@ export default function CloudAccountsPage() {
                     Last attempt · <span className="font-medium text-foreground">{formatScan(a.lastScan)}</span>
                   </span>
                 </div>
-                <button
-                  onClick={() => runScan(a.id)}
-                  disabled={scanning !== null}
-                  className="flex cursor-pointer items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-semibold text-primary transition hover:bg-primary/10 disabled:opacity-60"
-                >
-                  <RefreshCw className={cn("h-3 w-3", scanning === a.id && "animate-spin")} />
-                  {scanning === a.id ? "Scanning…" : "Scan now"}
-                </button>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    onClick={() => runScan(a.id)}
+                    disabled={scanning !== null || disconnectMutation.isPending}
+                    className="flex cursor-pointer items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-semibold text-primary transition hover:bg-primary/10 disabled:opacity-60"
+                  >
+                    <RefreshCw className={cn("h-3 w-3", scanning === a.id && "animate-spin")} />
+                    {scanning === a.id ? "Scanning…" : "Scan now"}
+                  </button>
+                  {isAdmin && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDisconnectError(null);
+                        setDisconnectTarget(a);
+                      }}
+                      disabled={scanning !== null || disconnectMutation.isPending}
+                      className="flex cursor-pointer items-center gap-1 rounded-lg px-2 py-1 text-xs font-semibold text-destructive transition hover:bg-destructive/10 disabled:opacity-60"
+                      aria-label={`Disconnect ${a.name}`}
+                    >
+                      <Unplug className="h-3 w-3" />
+                      Disconnect
+                    </button>
+                  )}
+                </div>
               </div>
             </motion.div>
           );
@@ -648,6 +698,76 @@ export default function CloudAccountsPage() {
                 )}
               </Button>
             )}
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* disconnect confirmation dialog */}
+      <Dialog
+        open={disconnectTarget !== null}
+        onOpenChange={(open) => {
+          if (!open && !disconnectMutation.isPending) {
+            setDisconnectTarget(null);
+            setDisconnectError(null);
+          }
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-destructive">
+              <AlertTriangle className="h-5 w-5" />
+              Disconnect {disconnectTarget?.name}?
+            </DialogTitle>
+            <DialogDescription>
+              This removes the <span className="font-medium text-foreground">{disconnectTarget?.provider?.toUpperCase()}</span>{" "}
+              connection (<Code>{disconnectTarget?.accountId}</Code>) and stored credentials from Aegivion.
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-2 rounded-xl border border-border bg-muted/40 p-3.5 text-xs leading-relaxed text-muted-foreground">
+            <p className="font-medium text-foreground">What happens when you disconnect:</p>
+            <ul className="list-disc space-y-1 pl-4">
+              <li>Aegivion removes this account connection and clears stored Role ARN / External ID / key credentials.</li>
+              <li>
+                <span className="font-medium text-foreground">Nothing is deleted or modified in AWS</span> — your IAM
+                users, IAM roles, policies, and cloud resources remain untouched.
+              </li>
+              <li>Historical discovered assets, findings, scan jobs, and compliance reports are preserved.</li>
+            </ul>
+          </div>
+
+          {disconnectError && (
+            <div className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+              {disconnectError}
+            </div>
+          )}
+
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={disconnectMutation.isPending}
+              onClick={() => {
+                setDisconnectTarget(null);
+                setDisconnectError(null);
+              }}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              disabled={disconnectMutation.isPending || !disconnectTarget}
+              onClick={() => disconnectTarget && disconnectMutation.mutate(disconnectTarget.id)}
+            >
+              {disconnectMutation.isPending ? (
+                <>
+                  <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> Disconnecting…
+                </>
+              ) : (
+                "Disconnect account"
+              )}
+            </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
