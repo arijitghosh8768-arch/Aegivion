@@ -9,33 +9,41 @@ from sqlalchemy.orm import selectinload
 from security.models.persistent_state import PersistentEvent, EventState, RequeueRecord
 from security.engine.persistence.base import EventStore
 from security.engine.persistence.postgres.models import PersistentEventModel, RequeueRecordModel, Base
+from security.engine.persistence.postgres.rls import apply_async_rls_context
 
 logger = logging.getLogger(__name__)
 
 class PostgresEventStore(EventStore):
-    def __init__(self, database_url: str):
+    def __init__(self, database_url: str, engine=None):
         if not database_url:
             raise ValueError("DATABASE_URL is required for PostgresEventStore")
-        
+
         # Ensure driver is asyncpg
         if database_url.startswith("postgres://"):
             database_url = database_url.replace("postgres://", "postgresql+asyncpg://", 1)
         elif database_url.startswith("postgresql://"):
             database_url = database_url.replace("postgresql://", "postgresql+asyncpg://", 1)
 
-        self.engine = create_async_engine(
+        engine_kwargs = {
+            "pool_size": 20,
+            "max_overflow": 10,
+            "pool_timeout": 30,
+            "pool_recycle": 1800,
+            "echo": False,
+        }
+        if database_url.startswith("postgresql+asyncpg"):
+            engine_kwargs["connect_args"] = {"statement_cache_size": 0}
+
+        self.engine = engine or create_async_engine(
             database_url,
-            pool_size=20,
-            max_overflow=10,
-            pool_timeout=30,
-            pool_recycle=1800,
-            echo=False,
+            **engine_kwargs,
         )
         self.SessionLocal = async_sessionmaker(bind=self.engine, class_=AsyncSession, expire_on_commit=False)
 
     async def add_event(self, event: PersistentEvent):
         async with self.SessionLocal() as session:
             async with session.begin():
+                await apply_async_rls_context(session, org_id=event.org_id)
                 db_event = PersistentEventModel(
                     event_id=event.event_id,
                     org_id=event.org_id,
@@ -107,43 +115,60 @@ class PostgresEventStore(EventStore):
 
     async def get_event(self, org_id: str, event_id: str) -> Optional[PersistentEvent]:
         async with self.SessionLocal() as session:
-            stmt = select(PersistentEventModel).where(
-                PersistentEventModel.org_id == org_id,
-                PersistentEventModel.event_id == event_id
-            )
-            result = await session.execute(stmt)
-            db_event = result.scalar_one_or_none()
-            if not db_event:
-                return None
-                
-            req_stmt = select(RequeueRecordModel).where(
-                RequeueRecordModel.org_id == org_id,
-                RequeueRecordModel.event_id == event_id
-            ).order_by(RequeueRecordModel.timestamp.asc())
-            req_res = await session.execute(req_stmt)
-            requeues = list(req_res.scalars().all())
-            
-            return self._to_pydantic(db_event, requeues)
+            async with session.begin():
+                await apply_async_rls_context(session, org_id=org_id)
+                stmt = select(PersistentEventModel).where(
+                    PersistentEventModel.org_id == org_id,
+                    PersistentEventModel.event_id == event_id
+                )
+                result = await session.execute(stmt)
+                db_event = result.scalar_one_or_none()
+                if not db_event:
+                    return None
 
-    async def claim_next_event(self, worker_id: str, event_types: List[str], lease_duration_sec: int = 30) -> Optional[PersistentEvent]:
+                req_stmt = select(RequeueRecordModel).where(
+                    RequeueRecordModel.org_id == org_id,
+                    RequeueRecordModel.event_id == event_id
+                ).order_by(RequeueRecordModel.timestamp.asc())
+                req_res = await session.execute(req_stmt)
+                requeues = list(req_res.scalars().all())
+
+                return self._to_pydantic(db_event, requeues)
+
+    async def claim_next_event(
+        self,
+        worker_id: str,
+        event_types: List[str],
+        lease_duration_sec: int = 30,
+        organization_id: Optional[str] = None,
+    ) -> Optional[PersistentEvent]:
         now = datetime.now(timezone.utc)
-        
+
         async with self.SessionLocal() as session:
             async with session.begin():
+                if organization_id is not None:
+                    await apply_async_rls_context(session, org_id=organization_id)
+                else:
+                    await apply_async_rls_context(session, system_bypass=True)
+
                 # Find an eligible event and lock it
                 # Eligible:
                 # status == PENDING
                 # OR (status == CLAIMED and lease_expires_at < now)
                 # OR (status == RETRY_WAIT and lease_expires_at < now)
-                
-                stmt = select(PersistentEventModel).where(
+
+                filters = [
                     PersistentEventModel.event_type.in_(event_types),
                     (
                         (PersistentEventModel.status == EventState.PENDING.value) |
                         ((PersistentEventModel.status == EventState.CLAIMED.value) & (PersistentEventModel.lease_expires_at < now)) |
                         ((PersistentEventModel.status == EventState.RETRY_WAIT.value) & (PersistentEventModel.lease_expires_at < now))
-                    )
-                ).with_for_update(skip_locked=True).limit(1)
+                    ),
+                ]
+                if organization_id is not None:
+                    filters.append(PersistentEventModel.org_id == organization_id)
+
+                stmt = select(PersistentEventModel).where(*filters).with_for_update(skip_locked=True).limit(1)
                 
                 result = await session.execute(stmt)
                 db_event = result.scalar_one_or_none()
@@ -178,6 +203,7 @@ class PostgresEventStore(EventStore):
         
         async with self.SessionLocal() as session:
             async with session.begin():
+                await apply_async_rls_context(session, org_id=org_id)
                 stmt = select(PersistentEventModel).where(
                     PersistentEventModel.org_id == org_id,
                     PersistentEventModel.event_id == event_id,
@@ -200,6 +226,7 @@ class PostgresEventStore(EventStore):
         
         async with self.SessionLocal() as session:
             async with session.begin():
+                await apply_async_rls_context(session, org_id=org_id)
                 stmt = select(PersistentEventModel).where(
                     PersistentEventModel.org_id == org_id,
                     PersistentEventModel.event_id == event_id,
@@ -255,6 +282,7 @@ class PostgresEventStore(EventStore):
         
         async with self.SessionLocal() as session:
             async with session.begin():
+                await apply_async_rls_context(session, org_id=org_id)
                 stmt = select(PersistentEventModel).where(
                     PersistentEventModel.org_id == org_id,
                     PersistentEventModel.event_id == event_id

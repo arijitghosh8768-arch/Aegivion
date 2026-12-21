@@ -56,10 +56,25 @@ def get_persistence_components(config: PersistenceConfig) -> PersistenceContaine
                 PostgresAttackStateRepository
             )
             
-            engine = create_async_engine(config.database_url, pool_size=10, max_overflow=20, pool_timeout=30, pool_recycle=1800)
+            db_url = config.database_url
+            if db_url.startswith("postgres://"):
+                db_url = db_url.replace("postgres://", "postgresql+asyncpg://", 1)
+            elif db_url.startswith("postgresql://"):
+                db_url = db_url.replace("postgresql://", "postgresql+asyncpg://", 1)
+
+            async_kwargs = {
+                "pool_size": 10,
+                "max_overflow": 20,
+                "pool_timeout": 30,
+                "pool_recycle": 1800,
+            }
+            if db_url.startswith("postgresql+asyncpg"):
+                async_kwargs["connect_args"] = {"statement_cache_size": 0}
+
+            engine = create_async_engine(db_url, **async_kwargs)
             session_maker = async_sessionmaker(engine, expire_on_commit=False)
-            
-            event_store = PostgresEventStore(config.database_url, engine=engine)
+
+            event_store = PostgresEventStore(db_url, engine=engine)
             agent_repo = PostgresAgentStateRepository(session_maker)
             det_repo = PostgresDetectionContextRepository(session_maker)
             attack_repo = PostgresAttackStateRepository(session_maker)
