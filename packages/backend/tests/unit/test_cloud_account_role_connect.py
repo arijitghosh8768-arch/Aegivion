@@ -107,3 +107,99 @@ def test_add_cloud_account_with_iam_role(auth_client):
         assert saved_acc is not None
         assert saved_acc.provider_account_id == "123456789012"
 
+
+def test_add_cloud_account_reuses_preverified_session_for_sync(auth_client):
+    """Ensure add_cloud_account does not perform a redundant second STS AssumeRole call."""
+    client = auth_client["client"]
+
+    mock_sts = MagicMock()
+    mock_sts.get_caller_identity.return_value = {
+        "Account": "556501832657",
+        "Arn": "arn:aws:sts::556501832657:assumed-role/AegivionReadOnlyAuditRole/session",
+    }
+    mock_session = MagicMock()
+    mock_session.client.return_value = mock_sts
+
+    with patch("app.cloud.aws.client.get_aws_session", return_value=mock_session) as mock_get_session, \
+         patch("app.cloud.aws.sync.AWSCloudSync.run_sync", return_value=True), \
+         patch("app.api.v1.cloud_accounts.supabase.table") as mock_table:
+
+        mock_insert = MagicMock()
+        mock_insert.execute.return_value = MagicMock(data=[{
+            "id": str(uuid.uuid4()),
+            "name": "Audit AWS",
+            "provider": "aws",
+            "provider_account_id": "556501832657",
+            "role_arn": "arn:aws:iam::556501832657:role/AegivionReadOnlyAuditRole",
+            "external_id": "aegivion-aimgLPaR8WG0bHURNrNwKrBe",
+        }])
+        mock_table.return_value.insert.return_value = mock_insert
+
+        payload = {
+            "name": "Audit AWS",
+            "provider": "aws",
+            "role_arn": "arn:aws:iam::556501832657:role/AegivionReadOnlyAuditRole",
+            "external_id": "aegivion-aimgLPaR8WG0bHURNrNwKrBe",
+        }
+
+        res = client.post("/api/v1/cloud-accounts", json=payload)
+        assert res.status_code == 200, res.text
+        data = res.json()
+        assert data["status"] == "HEALTHY"
+        assert mock_get_session.call_count == 1
+
+
+def test_sync_cloud_account_falls_back_to_v1_role_and_external_id(auth_client):
+    """Ensure manual sync falls back to V1 role_arn/external_id if V2 fields are null."""
+    from app.models.cloud import CloudAccount
+    from app.models.cloud_account import CloudAccountV2
+
+    client = auth_client["client"]
+    db = auth_client["db"]
+    org_uuid = uuid.UUID(auth_client["org_id"])
+    acc_uuid = uuid.uuid4()
+
+    db.add(CloudAccount(
+        id=acc_uuid,
+        organization_id=org_uuid,
+        name="Fallback AWS",
+        provider="AWS",
+        provider_account_id="556501832657",
+        role_arn="arn:aws:iam::556501832657:role/AegivionReadOnlyAuditRole",
+        external_id="aegivion-ext-fallback-123",
+        status="HEALTHY",
+    ))
+    db.add(CloudAccountV2(
+        id=acc_uuid,
+        organization_id=org_uuid,
+        provider="aws",
+        account_id="556501832657",
+        account_name="Fallback AWS",
+        name="Fallback AWS",
+        default_region="ap-south-1",
+        connection_status="connected",
+        role_arn=None,
+        external_id=None,
+    ))
+    db.commit()
+
+    captured = {}
+
+    class DummySync:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+            self.last_assets_discovered = 5
+            self.per_service_counts = {}
+            self.last_normalized_assets = []
+            self.last_error = None
+            self.last_error_code = None
+
+        def run_sync(self):
+            return True
+
+    with patch("app.api.v1.cloud_accounts.AWSCloudSync", side_effect=DummySync):
+        res = client.post(f"/api/v1/cloud-accounts/{acc_uuid}/sync")
+        assert res.status_code == 200, res.text
+        assert captured["role_arn"] == "arn:aws:iam::556501832657:role/AegivionReadOnlyAuditRole"
+        assert captured["external_id"] == "aegivion-ext-fallback-123"
+

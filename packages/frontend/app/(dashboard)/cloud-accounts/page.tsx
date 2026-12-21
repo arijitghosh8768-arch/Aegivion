@@ -246,7 +246,19 @@ export default function CloudAccountsPage() {
       invalidateAllCloudQueries(queryClient);
       queryClient.invalidateQueries({ queryKey: ["aws_setup_context"] });
       if (res?.status === "FAILED") {
-        setConnectError(`Account verified, but AWS discovery failed: ${res?.last_error || "Unknown discovery error."}`);
+        const isStsFailure = [
+          "ASSUME_ROLE_ACCESS_DENIED",
+          "TRUST_POLICY_MISMATCH",
+          "EXTERNAL_ID_MISMATCH",
+          "INVALID_ROLE_ARN",
+          "INVALID_CREDENTIALS",
+          "STS_ERROR",
+        ].includes(res?.last_error_code);
+        setConnectError(
+          isStsFailure
+            ? (res?.last_error || "AWS STS verification failed.")
+            : `Account verified, but AWS discovery failed: ${res?.last_error || "Unknown discovery error."}`
+        );
         return;
       }
       setScanFeedback({

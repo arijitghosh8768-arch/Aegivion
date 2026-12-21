@@ -40,6 +40,8 @@ class AWSCloudSync:
         role_arn: Optional[str] = None,
         external_id: Optional[str] = None,
         db=None,
+        preverified_session=None,
+        preverified_identity: Optional[Dict[str, Any]] = None,
     ):
         self.organization_id = str(organization_id)
         self.cloud_account_id = str(cloud_account_id)
@@ -52,32 +54,45 @@ class AWSCloudSync:
         self.last_assets_discovered: int = 0
         self.last_normalized_assets: List[Dict[str, Any]] = []
         self.per_service_counts: Dict[str, int] = {}
-        self.verified_identity: Optional[Dict[str, Any]] = None
+        self.verified_identity: Optional[Dict[str, Any]] = preverified_identity
 
-        try:
-            self.session = aws_client.get_aws_session(
-                aws_access_key_id=aws_access_key,
-                aws_secret_access_key=aws_secret_key,
-                region_name=self.region,
-                role_arn=role_arn,
-                external_id=external_id,
-                raise_on_error=True,
-            )
-            if self.session is not None:
-                sts = self.session.client("sts")
-                ident = sts.get_caller_identity()
-                self.verified_identity = {
-                    "account_id": ident.get("Account"),
-                    "arn": ident.get("Arn"),
-                }
-        except AWSSessionError as err:
-            self.session = None
-            self.last_error = err.message
-            self.last_error_code = err.code
-        except Exception:
-            self.session = None
-            self.last_error = "Failed to initialize AWS session for discovery."
-            self.last_error_code = "AWS_SESSION_INIT_ERROR"
+        if preverified_session is not None:
+            self.session = preverified_session
+            if self.verified_identity is None:
+                try:
+                    sts = self.session.client("sts")
+                    ident = sts.get_caller_identity()
+                    self.verified_identity = {
+                        "account_id": ident.get("Account"),
+                        "arn": ident.get("Arn"),
+                    }
+                except Exception:
+                    self.verified_identity = None
+        else:
+            try:
+                self.session = aws_client.get_aws_session(
+                    aws_access_key_id=aws_access_key,
+                    aws_secret_access_key=aws_secret_key,
+                    region_name=self.region,
+                    role_arn=role_arn,
+                    external_id=external_id,
+                    raise_on_error=True,
+                )
+                if self.session is not None:
+                    sts = self.session.client("sts")
+                    ident = sts.get_caller_identity()
+                    self.verified_identity = {
+                        "account_id": ident.get("Account"),
+                        "arn": ident.get("Arn"),
+                    }
+            except AWSSessionError as err:
+                self.session = None
+                self.last_error = err.message
+                self.last_error_code = err.code
+            except Exception:
+                self.session = None
+                self.last_error = "Failed to initialize AWS session for discovery."
+                self.last_error_code = "AWS_SESSION_INIT_ERROR"
 
         self.collectors = (
             [

@@ -326,6 +326,9 @@ def add_cloud_account(
         if not (role_arn or (access_key and secret_key)):
             raise HTTPException(status_code=400, detail="AWS credentials required: either Role ARN (with optional External ID) or Access/Secret keys.")
 
+    aws_verified_session = None
+    aws_verified_identity = None
+
     try:
         pending_v2 = None
         if provider == "aws":
@@ -370,6 +373,11 @@ def add_cloud_account(
                 sts = session.client("sts")
                 caller_identity = sts.get_caller_identity()
                 verified_account_id = caller_identity.get("Account")
+                aws_verified_session = session
+                aws_verified_identity = {
+                    "account_id": verified_account_id,
+                    "arn": caller_identity.get("Arn"),
+                }
 
                 frontend_account_id = account_data.get("provider_account_id")
                 # Ignore/reject any frontend-supplied provider_account_id that differs from the STS account ID
@@ -678,6 +686,8 @@ def add_cloud_account(
                 role_arn=role_arn,
                 external_id=external_id,
                 db=db if hasattr(db, "query") else None,
+                preverified_session=aws_verified_session,
+                preverified_identity=aws_verified_identity,
             )
             success = sync_worker.run_sync()
             new_account["status"] = "HEALTHY" if success else "FAILED"
@@ -769,8 +779,8 @@ def sync_cloud_account(
     if provider != "aws":
         raise HTTPException(status_code=400, detail=f"On-demand sync for provider '{provider}' is not supported yet.")
 
-    role_arn = getattr(target, "role_arn", None)
-    external_id = getattr(target, "external_id", None)
+    role_arn = (getattr(v2, "role_arn", None) if v2 else None) or (getattr(v1, "role_arn", None) if v1 else None)
+    external_id = (getattr(v2, "external_id", None) if v2 else None) or (getattr(v1, "external_id", None) if v1 else None)
     access_key = getattr(v1, "aws_access_key_id", None) if v1 else None
     secret_key = getattr(v1, "aws_secret_access_key", None) if v1 else None
     region = getattr(v2, "default_region", None) or getattr(v1, "aws_region", None) or "us-east-1"
