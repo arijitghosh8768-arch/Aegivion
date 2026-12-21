@@ -248,13 +248,15 @@ export function Sidebar({ mobileOpen, onCloseMobile }: { mobileOpen: boolean; on
               </svg>
               <div className="absolute inset-0 flex flex-col items-center justify-center">
                 <span className="text-[22px] font-bold leading-none tracking-tight">
-                  {posture.score !== null ? posture.score : posture.state === "loading" ? "…" : "—"}
+                  {posture.score !== null ? posture.score : posture.state === "loading" ? "…" : "--"}
                 </span>
                 <span className="text-[8.5px] font-medium text-muted-foreground">/ 100</span>
               </div>
             </div>
             <div className="min-w-0 flex-1">
-              <div className={cn("text-[12px] font-bold", toneTextClass)}>{posture.label}</div>
+              <div className={cn("text-[12px] font-bold", toneTextClass)}>
+                {posture.state === "unavailable" ? "Not calculated" : posture.label}
+              </div>
               <div className="mt-0.5 truncate text-[10px] font-medium text-muted-foreground" title={posture.detail}>
                 {posture.detail}
               </div>

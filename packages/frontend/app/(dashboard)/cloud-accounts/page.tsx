@@ -129,7 +129,7 @@ export default function CloudAccountsPage() {
     lastError?: string | null;
   };
 
-  const accounts: CloudAccountCard[] = rawAccountsList.map((acc: any) => {
+  const mappedAccounts: CloudAccountCard[] = rawAccountsList.map((acc: any) => {
     const accAssets = allAssets.filter(
       (a: any) => Boolean(a.account_id) && String(a.account_id) === String(acc.id)
     );
@@ -178,6 +178,31 @@ export default function CloudAccountsPage() {
       plan: "Pro",
     };
   });
+
+  // Deduplicate cards sharing the same (provider, external accountId) while keeping distinct unlinked/pending entries
+  const accounts: CloudAccountCard[] = (() => {
+    const dedupedByKey = new Map<string, CloudAccountCard>();
+    const unlinked: CloudAccountCard[] = [];
+    const isBetterCard = (candidate: CloudAccountCard, existing: CloudAccountCard) => {
+      if (candidate.resources !== existing.resources) return candidate.resources > existing.resources;
+      if (Boolean(candidate.lastSuccess) !== Boolean(existing.lastSuccess)) return Boolean(candidate.lastSuccess);
+      return (candidate.lastScan || "") > (existing.lastScan || "");
+    };
+
+    for (const card of mappedAccounts) {
+      const extId = (card.accountId || "").trim();
+      if (!extId || extId === "Pending" || extId.toLowerCase().startsWith("pending-")) {
+        unlinked.push(card);
+        continue;
+      }
+      const key = `${String(card.provider).toLowerCase()}:${extId}`;
+      const existing = dedupedByKey.get(key);
+      if (!existing || isBetterCard(card, existing)) {
+        dedupedByKey.set(key, card);
+      }
+    }
+    return [...dedupedByKey.values(), ...unlinked];
+  })();
 
   const total = accounts.length;
   const connected = accounts.filter((a) => a.status === "connected").length;
