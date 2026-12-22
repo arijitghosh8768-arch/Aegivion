@@ -29,6 +29,26 @@ def ensure_test_role(db):
         except Exception:
             db.rollback()
 
+def open_app_session(priv_db):
+    """Session that logs in as the non-bypass role, so RESET ROLE cannot restore superuser."""
+    if priv_db.get_bind().dialect.name != "postgresql":
+        return SessionLocal(), None
+    assert ROLE_INITIALIZED, "could not create test_app_user; RLS cannot be tested"
+    conn = priv_db.get_bind().connect()
+    conn.execute(text("SET SESSION AUTHORIZATION test_app_user"))
+    conn.commit()
+    return SessionLocal(bind=conn), conn
+
+
+def close_app_session(db, conn):
+    db.close()
+    if conn is not None:
+        conn.rollback()
+        conn.execute(text("RESET SESSION AUTHORIZATION"))
+        conn.commit()
+        conn.close()
+
+
 def test_rls_tenant_isolation_select_and_insert():
     """
     Test PostgreSQL Row-Level Security:
@@ -37,9 +57,9 @@ def test_rls_tenant_isolation_select_and_insert():
     3. Querying findings should ONLY return Org A's findings. Org B findings must be invisible.
     4. Attempting to insert an Org B finding while in Org A's context must be rejected by RLS.
     """
-    db = SessionLocal()
     priv_db = PrivilegedSessionLocal() if PrivilegedSessionLocal is not None else SessionLocal()
     ensure_test_role(priv_db)
+    db, app_conn = open_app_session(priv_db)
 
     org_a_id = uuid.uuid4()
     org_a_slug = f"org-a-{uuid.uuid4().hex[:8]}"
