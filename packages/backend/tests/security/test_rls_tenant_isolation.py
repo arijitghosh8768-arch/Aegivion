@@ -30,8 +30,13 @@ def ensure_test_role(db):
             db.rollback()
 
 def open_app_session(priv_db):
-    """Session that logs in as the non-bypass role, so RESET ROLE cannot restore superuser."""
+    """Session that runs as a non-bypass role (aegivion_app or test_app_user)."""
     if priv_db.get_bind().dialect.name != "postgresql":
+        return SessionLocal(), None
+    is_super = priv_db.execute(
+        text("SELECT rolsuper FROM pg_roles WHERE rolname = current_user")
+    ).scalar()
+    if not is_super:
         return SessionLocal(), None
     assert ROLE_INITIALIZED, "could not create test_app_user; RLS cannot be tested"
     conn = priv_db.get_bind().connect()

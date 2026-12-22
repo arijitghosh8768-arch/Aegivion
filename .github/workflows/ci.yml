@@ -70,9 +70,34 @@ jobs:
               pip install -r ../security/requirements.txt
             fi
             alembic upgrade head
+            PGPASSWORD=postgres psql -h localhost -U postgres -d aegivion_test -v ON_ERROR_STOP=1 -c "
+              DO \$\$ BEGIN
+                IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'aegivion_app') THEN
+                  CREATE ROLE aegivion_app WITH LOGIN PASSWORD 'ci_app_pw' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOINHERIT;
+                END IF;
+                IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'aegivion_system') THEN
+                  CREATE ROLE aegivion_system WITH LOGIN PASSWORD 'ci_sys_pw' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOINHERIT;
+                END IF;
+                IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'test_app_user') THEN
+                  CREATE ROLE test_app_user NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOINHERIT;
+                END IF;
+              END \$\$;
+              GRANT aegivion_rls_bypass TO aegivion_system;
+              GRANT USAGE ON SCHEMA public TO aegivion_app, aegivion_system, test_app_user;
+              GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO aegivion_app, aegivion_system, test_app_user;
+              GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public TO aegivion_app, aegivion_system, test_app_user;
+              GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public TO aegivion_app, aegivion_system, test_app_user;
+            "
           fi
           pip install pytest
-          PYTHONPATH=".:.." python -m pytest
+          if [ "${{ matrix.service }}" == "backend" ]; then
+            DATABASE_URL="postgresql://aegivion_app:ci_app_pw@localhost:5432/aegivion_test" \
+            TEST_DATABASE_URL="postgresql://aegivion_app:ci_app_pw@localhost:5432/aegivion_test" \
+            PRIVILEGED_DATABASE_URL="postgresql://aegivion_system:ci_sys_pw@localhost:5432/aegivion_test" \
+            PYTHONPATH=".:.." python -m pytest
+          else
+            PYTHONPATH=".:.." python -m pytest
+          fi
         fi
 
   security-scan:
