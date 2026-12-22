@@ -21,7 +21,12 @@ from app.models.user import User
 @pytest.fixture
 def stage1_tenants():
     from app.database.session import PrivilegedSessionLocal, set_system_rls_bypass
-    db = PrivilegedSessionLocal() if PrivilegedSessionLocal is not None else next(get_db())
+    if PrivilegedSessionLocal is None:
+        db = next(get_db())
+        if db.bind is not None and db.bind.dialect.name == "postgresql":
+            pytest.skip("PRIVILEGED_DATABASE_URL not configured for PostgreSQL privileged fixture setup")
+    else:
+        db = PrivilegedSessionLocal()
     set_system_rls_bypass(db, True)
 
     org_a = Organization(name="Stage1 Org A", slug=f"s1-a-{uuid.uuid4().hex[:6]}", subscription_plan="pro")
