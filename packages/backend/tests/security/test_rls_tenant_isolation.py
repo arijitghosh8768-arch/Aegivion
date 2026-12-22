@@ -38,7 +38,7 @@ def test_rls_tenant_isolation_select_and_insert():
     4. Attempting to insert an Org B finding while in Org A's context must be rejected by RLS.
     """
     db = SessionLocal()
-    priv_db = PrivilegedSessionLocal()
+    priv_db = PrivilegedSessionLocal() if PrivilegedSessionLocal is not None else SessionLocal()
     ensure_test_role(priv_db)
 
     org_a_id = uuid.uuid4()
@@ -215,7 +215,7 @@ def test_rls_tenant_isolation_select_and_insert():
 def test_rls_cloud_accounts_isolation():
     """Verify cloud_accounts table respects RLS."""
     db = SessionLocal()
-    priv_db = PrivilegedSessionLocal()
+    priv_db = PrivilegedSessionLocal() if PrivilegedSessionLocal is not None else SessionLocal()
     ensure_test_role(priv_db)
 
     org_a_id = uuid.uuid4()

@@ -21,7 +21,7 @@ from app.models.user import User
 @pytest.fixture
 def stage1_tenants():
     from app.database.session import PrivilegedSessionLocal, set_system_rls_bypass
-    db = PrivilegedSessionLocal()
+    db = PrivilegedSessionLocal() if PrivilegedSessionLocal is not None else next(get_db())
     set_system_rls_bypass(db, True)
 
     org_a = Organization(name="Stage1 Org A", slug=f"s1-a-{uuid.uuid4().hex[:6]}", subscription_plan="pro")

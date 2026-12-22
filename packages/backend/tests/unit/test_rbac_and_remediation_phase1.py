@@ -17,7 +17,7 @@ from app.models.user import User
 @pytest.fixture
 def rbac_remediation_tenants():
     from app.database.session import PrivilegedSessionLocal, set_system_rls_bypass
-    db = PrivilegedSessionLocal()
+    db = PrivilegedSessionLocal() if PrivilegedSessionLocal is not None else next(get_db())
     set_system_rls_bypass(db, True)
 
     org_a = Organization(
@@ -365,7 +365,7 @@ def test_findings_static_assets_route_not_shadowed_by_finding_id(rbac_remediatio
 
     # 2. Verify GET /api/v1/findings/{finding_id} still works for valid finding IDs
     from app.database.session import PrivilegedSessionLocal, set_system_rls_bypass
-    db = PrivilegedSessionLocal()
+    db = PrivilegedSessionLocal() if PrivilegedSessionLocal is not None else next(get_db())
     set_system_rls_bypass(db, True)
     org_a = rbac_remediation_tenants["org_a"]
     finding = Finding(
