@@ -199,24 +199,19 @@ def test_rls_tenant_isolation_select_and_insert():
 
     finally:
         # Reset to bypass mode for clean teardown
-        try:
-            if ROLE_INITIALIZED:
-                db.execute(text("RESET ROLE;"))
-        except Exception:
-            pass
+        close_app_session(db, app_conn)
         set_system_rls_bypass(priv_db, True)
-        db.execute(text("DELETE FROM findings WHERE id IN (:fa, :fb)"), {"fa": str(finding_a_id), "fb": str(finding_b_id)})
-        db.execute(text("DELETE FROM organizations WHERE id IN (:oa, :ob)"), {"oa": str(org_a_id), "ob": str(org_b_id)})
-        db.commit()
+        priv_db.execute(text("DELETE FROM findings WHERE id IN (:fa, :fb)"), {"fa": str(finding_a_id), "fb": str(finding_b_id)})
+        priv_db.execute(text("DELETE FROM organizations WHERE id IN (:oa, :ob)"), {"oa": str(org_a_id), "ob": str(org_b_id)})
+        priv_db.commit()
         set_system_rls_bypass(priv_db, False)
         priv_db.close()
-        db.close()
 
 def test_rls_cloud_accounts_isolation():
     """Verify cloud_accounts table respects RLS."""
-    db = SessionLocal()
     priv_db = PrivilegedSessionLocal() if PrivilegedSessionLocal is not None else SessionLocal()
     ensure_test_role(priv_db)
+    db, app_conn = open_app_session(priv_db)
 
     org_a_id = uuid.uuid4()
     org_a_slug = f"org-cloud-a-{uuid.uuid4().hex[:8]}"
@@ -268,15 +263,10 @@ def test_rls_cloud_accounts_isolation():
         assert acc_b_id not in acc_ids
 
     finally:
-        try:
-            if ROLE_INITIALIZED:
-                db.execute(text("RESET ROLE;"))
-        except Exception:
-            pass
+        close_app_session(db, app_conn)
         set_system_rls_bypass(priv_db, True)
-        db.execute(text("DELETE FROM cloud_accounts WHERE id IN (:aa, :ab)"), {"aa": str(acc_a_id), "ab": str(acc_b_id)})
-        db.execute(text("DELETE FROM organizations WHERE id IN (:oa, :ob)"), {"oa": str(org_a_id), "ob": str(org_b_id)})
-        db.commit()
+        priv_db.execute(text("DELETE FROM cloud_accounts WHERE id IN (:aa, :ab)"), {"aa": str(acc_a_id), "ab": str(acc_b_id)})
+        priv_db.execute(text("DELETE FROM organizations WHERE id IN (:oa, :ob)"), {"oa": str(org_a_id), "ob": str(org_b_id)})
+        priv_db.commit()
         set_system_rls_bypass(priv_db, False)
         priv_db.close()
-        db.close()
