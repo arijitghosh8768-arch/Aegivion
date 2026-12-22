@@ -44,6 +44,9 @@ def test_signup_creates_org_user_and_tokens(db_session):
     user_id = uuid.UUID(data["user"]["id"])
     
     # Verify records created in DB
+    from app.database.session import set_session_tenant
+    db_session.rollback()
+    set_session_tenant(db_session, str(org_id))
     org = db_session.query(Organization).filter(Organization.id == org_id).first()
     assert org is not None
     assert org.name == org_name

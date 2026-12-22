@@ -177,6 +177,7 @@ def signup(
             user_agent=user_agent,
             ip_address=client_ip
         )
+        role_name = admin_role.name
         db.add(new_session)
         db.commit()
 
@@ -199,9 +200,9 @@ def signup(
             "id": user_id_str,
             "email": user_email,
             "name": f"{first_name} {last_name}".strip(),
-            "role": admin_role.name,
-            "organization_id": str(org.id),
-            "organization_name": org.name
+            "role": role_name,
+            "organization_id": org_id_str,
+            "organization_name": org_name
         }
     }
 

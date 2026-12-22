@@ -12,17 +12,24 @@ from security.models.finding import Finding
 
 # --- Mock Entities & Fixtures ---
 
+ORG_A_ID = "11111111-1111-1111-1111-111111111111"
+ORG_B_ID = "22222222-2222-2222-2222-222222222222"
+ACC_A_ID = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+ACC_B_ID = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+ASSET_A_ID = "11111111-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+ASSET_B_ID = "22222222-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+
 def mock_user_org_a():
     return {
         "user_id": "user-a",
-        "organization_id": "org-a",
+        "organization_id": ORG_A_ID,
         "role": "admin"
     }
 
 def mock_user_org_b():
     return {
         "user_id": "user-b",
-        "organization_id": "org-b",
+        "organization_id": ORG_B_ID,
         "role": "admin"
     }
 
@@ -52,11 +59,20 @@ class MockQuery:
                 field = getattr(expr.left, "name", None) or getattr(expr.left, "key", None)
                 expected_val = getattr(expr.right, "value", expr.right)
                 if field is not None:
+                    # CloudAsset does not have organization_id directly; it joins CloudAccountV2
+                    if field == "organization_id" and filtered and not hasattr(filtered[0], "organization_id"):
+                        continue
                     filtered = [
                         item for item in filtered
                         if str(getattr(item, field, None)) == str(expected_val)
                     ]
         return MockQuery(filtered)
+
+    def join(self, *args, **kwargs):
+        return self
+
+    def order_by(self, *args, **kwargs):
+        return self
 
     def first(self):
         return self._items[0] if self._items else None
@@ -67,23 +83,23 @@ class MockQuery:
 class MockDB:
     def __init__(self):
         self.accounts = [
-            CloudAccountV2(id="acc-a", organization_id="org-a", name="AWS Production Org A"),
-            CloudAccountV2(id="acc-b", organization_id="org-b", name="AWS Production Org B"),
+            CloudAccountV2(id=ACC_A_ID, organization_id=ORG_A_ID, name="AWS Production Org A"),
+            CloudAccountV2(id=ACC_B_ID, organization_id=ORG_B_ID, name="AWS Production Org B"),
         ]
         self.assets = [
             CloudAsset(
-                id="asset-a-1",
+                id=ASSET_A_ID,
                 resource_id="aws:s3:org-a-vault",
-                account_id="acc-a",
+                account_id=ACC_A_ID,
                 provider="aws",
                 type="s3_bucket",
                 region="us-east-1",
                 name="org-a-vault"
             ),
             CloudAsset(
-                id="asset-b-1",
+                id=ASSET_B_ID,
                 resource_id="aws:s3:org-b-vault",
-                account_id="acc-b",
+                account_id=ACC_B_ID,
                 provider="aws",
                 type="s3_bucket",
                 region="us-east-1",
@@ -93,7 +109,7 @@ class MockDB:
         self.incidents = [
             Incident(
                 id="inc-a-1",
-                organization_id="org-a",
+                organization_id=ORG_A_ID,
                 title="S3 Bucket Exposed in Org A",
                 severity="high",
                 finding_ids=["finding-a-1"],
@@ -101,7 +117,7 @@ class MockDB:
             ),
             Incident(
                 id="inc-b-1",
-                organization_id="org-b",
+                organization_id=ORG_B_ID,
                 title="EC2 Port Open in Org B",
                 severity="critical",
                 finding_ids=["finding-b-1"],
@@ -131,9 +147,17 @@ class MockDB:
         elif "OrgSettings" in model_name:
             mock_settings = MagicMock()
             mock_settings.ai_features_enabled = True
-            mock_settings.organization_id = "org-a"
+            mock_settings.organization_id = ORG_A_ID
             return MockQuery([mock_settings])
         return MockQuery([])
+
+@pytest.fixture(autouse=True)
+def reset_rate_limiter():
+    limiter = getattr(app.state, "limiter", None)
+    storage = getattr(limiter, "_storage", None) if limiter is not None else None
+    if storage is not None and hasattr(storage, "reset"):
+        storage.reset()
+
 
 @pytest.fixture
 def client():
@@ -150,31 +174,31 @@ def client():
 def test_get_asset_unauthenticated(client):
     """Unauthenticated request must be rejected with 401."""
     app.dependency_overrides.pop(get_current_user, None)
-    response = client.get("/api/v1/assets/asset-a-1")
+    response = client.get(f"/api/v1/assets/{ASSET_A_ID}")
     assert response.status_code == 401
 
 def test_get_asset_missing_org(client):
     """User without an organization must be denied with 403."""
     app.dependency_overrides[get_current_user] = mock_user_no_org
-    response = client.get("/api/v1/assets/asset-a-1")
+    response = client.get(f"/api/v1/assets/{ASSET_A_ID}")
     assert response.status_code == 403
     assert "associated with an organization" in response.json()["detail"]
 
-@patch("app.api.v1.assets.get_current_organization", return_value="org-a")
+@patch("app.api.v1.assets.get_current_organization", return_value=ORG_A_ID)
 def test_get_asset_success_org_a(mock_org, client):
     """User in Org A can fetch Org A's asset."""
     app.dependency_overrides[get_current_user] = mock_user_org_a
-    response = client.get("/api/v1/assets/asset-a-1")
+    response = client.get(f"/api/v1/assets/{ASSET_A_ID}")
     assert response.status_code == 200
     data = response.json()
-    assert data["id"] == "asset-a-1"
+    assert data["id"] == ASSET_A_ID
     assert data["name"] == "org-a-vault"
 
 @patch("app.api.v1.assets.get_current_organization", return_value="org-b")
 def test_get_asset_cross_tenant_denial(mock_org, client):
     """User in Org B cannot fetch Org A's asset (returns 404/denial)."""
     app.dependency_overrides[get_current_user] = mock_user_org_b
-    response = client.get("/api/v1/assets/asset-a-1")
+    response = client.get(f"/api/v1/assets/{ASSET_A_ID}")
     assert response.status_code == 404
     assert response.json()["detail"] == "Asset not found"
 
@@ -272,7 +296,7 @@ def test_memory_unauthenticated(client):
     response = client.get("/api/v1/memory")
     assert response.status_code == 401
 
-@patch("app.api.v1.memory.get_current_organization", return_value="org-a")
+@patch("app.api.v1.memory.get_current_organization", return_value=ORG_A_ID)
 def test_memory_authenticated_org_a(mock_org, client):
     """Authenticated request returns memory data matching frontend security-memory page requirements."""
     app.dependency_overrides[get_current_user] = mock_user_org_a
@@ -287,7 +311,7 @@ def test_memory_authenticated_org_a(mock_org, client):
     assert len(data["INCIDENTS"]) >= 1
     assert data["INCIDENTS"][0]["title"] == "S3 Bucket Exposed in Org A"
 
-@patch("app.api.v1.memory.get_current_organization", return_value="org-b")
+@patch("app.api.v1.memory.get_current_organization", return_value=ORG_B_ID)
 def test_memory_tenant_isolation_org_b(mock_org, client):
     """Org B only sees Org B incidents in memory."""
     app.dependency_overrides[get_current_user] = mock_user_org_b

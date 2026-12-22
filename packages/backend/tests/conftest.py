@@ -9,8 +9,24 @@ sys.path.insert(0, packages_dir)
 import pytest
 from fastapi.testclient import TestClient
 from unittest.mock import MagicMock
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.ext.compiler import compiles
 from app.main import app
 from app.database import get_db
+
+
+@compiles(JSONB, "sqlite")
+def _compile_jsonb_sqlite(type_, compiler, **kw):
+    """Test-only SQLite DDL adapter so PostgreSQL JSONB models can run in-memory unit tests."""
+    return "JSON"
+
+
+@pytest.fixture(autouse=True)
+def reset_rate_limiter():
+    limiter = getattr(app.state, "limiter", None)
+    storage = getattr(limiter, "_storage", None) if limiter is not None else None
+    if storage is not None and hasattr(storage, "reset"):
+        storage.reset()
 
 @pytest.fixture
 def mock_db():

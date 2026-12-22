@@ -11,16 +11,32 @@ from alembic import context
 config = context.config
 
 from dotenv import dotenv_values, load_dotenv
+from sqlalchemy.engine import make_url
 from app.database.session import validate_isolated_test_database_url
 
-# Prioritize TEST_DATABASE_URL if present, otherwise DATABASE_URL
+
+def validate_disposable_override_url(db_url: str) -> None:
+    """Strictly allow only the disposable local PostgreSQL 16 verification target."""
+    parsed = make_url(db_url)
+    if parsed.host != "127.0.0.1" or parsed.port != 54399 or parsed.database != "aegivion_rls_verify":
+        raise ValueError(
+            "Explicit Alembic -x db_url override must target 127.0.0.1:54399/aegivion_rls_verify"
+        )
+
+
+# Prioritize explicit -x db_url, then env vars, then .env.test / .env
+x_args = context.get_x_argument(as_dictionary=True)
+x_db_url = x_args.get("db_url")
+if x_db_url:
+    validate_disposable_override_url(x_db_url)
+
 env_test_path = os.path.join(os.path.dirname(__file__), "..", ".env.test")
 test_vals = dotenv_values(env_test_path) if os.path.exists(env_test_path) else {}
 env_test_db_url = os.getenv("TEST_DATABASE_URL")
 if env_test_db_url:
     validate_isolated_test_database_url(env_test_db_url)
 
-db_url = env_test_db_url or test_vals.get("TEST_DATABASE_URL") or os.getenv("DATABASE_URL")
+db_url = x_db_url or env_test_db_url or os.getenv("DATABASE_URL") or test_vals.get("TEST_DATABASE_URL")
 if not db_url:
     load_dotenv(os.path.join(os.path.dirname(__file__), "..", ".env"))
     db_url = os.getenv("DATABASE_URL")

@@ -16,7 +16,9 @@ from app.models.user import User
 
 @pytest.fixture
 def rbac_remediation_tenants():
-    db = next(get_db())
+    from app.database.session import PrivilegedSessionLocal, set_system_rls_bypass
+    db = PrivilegedSessionLocal()
+    set_system_rls_bypass(db, True)
 
     org_a = Organization(
         name="RBAC Rem Org A",
@@ -362,7 +364,9 @@ def test_findings_static_assets_route_not_shadowed_by_finding_id(rbac_remediatio
     assert matched_endpoints[0] is not findings_router.get_finding_detail
 
     # 2. Verify GET /api/v1/findings/{finding_id} still works for valid finding IDs
-    db = next(get_db())
+    from app.database.session import PrivilegedSessionLocal, set_system_rls_bypass
+    db = PrivilegedSessionLocal()
+    set_system_rls_bypass(db, True)
     org_a = rbac_remediation_tenants["org_a"]
     finding = Finding(
         organization_id=org_a.id,

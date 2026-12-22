@@ -1,3 +1,4 @@
+import pytest
 from unittest.mock import patch, MagicMock
 from fastapi.testclient import TestClient
 from botocore.exceptions import ClientError
@@ -9,15 +10,23 @@ def mock_get_current_user_org_a():
     return {
         "user_id": "u-123",
         "organization_id": "org-a",
-        "role": "organization_admin"
+        "role": "admin"
     }
 
 def mock_get_current_user_org_b():
     return {
         "user_id": "u-456",
         "organization_id": "org-b",
-        "role": "organization_admin"
+        "role": "admin"
     }
+
+
+@pytest.fixture(autouse=True)
+def mock_org_context(monkeypatch):
+    monkeypatch.setattr(
+        "app.api.v1.cloud_accounts.get_current_organization",
+        lambda current_user, db: current_user["organization_id"],
+    )
 
 class MockQuery:
     def filter(self, *args, **kwargs):
