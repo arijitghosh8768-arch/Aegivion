@@ -101,7 +101,8 @@ class SecurityService:
     
     def create_refresh_token(self, user_id: str, device_id: str) -> str:
         """Create refresh token with longer expiry using RS256"""
-        now = datetime.utcnow()
+        from datetime import timezone
+        now = datetime.now(timezone.utc)
         payload = {
             "sub": str(user_id),
             "device": device_id,
