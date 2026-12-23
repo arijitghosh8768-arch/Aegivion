@@ -23,6 +23,7 @@ def rbac_remediation_tenants():
             pytest.skip("PRIVILEGED_DATABASE_URL not configured for PostgreSQL privileged fixture setup")
     else:
         db = PrivilegedSessionLocal()
+    db.expire_on_commit = False
     set_system_rls_bypass(db, True)
 
     org_a = Organization(
@@ -378,6 +379,7 @@ def test_findings_static_assets_route_not_shadowed_by_finding_id(rbac_remediatio
             pytest.skip("PRIVILEGED_DATABASE_URL not configured for PostgreSQL privileged fixture setup")
     else:
         db = PrivilegedSessionLocal()
+    db.expire_on_commit = False
     set_system_rls_bypass(db, True)
     org_a = rbac_remediation_tenants["org_a"]
     finding = Finding(

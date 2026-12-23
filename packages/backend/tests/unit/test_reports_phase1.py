@@ -27,6 +27,7 @@ def reports_tenants():
             pytest.skip("PRIVILEGED_DATABASE_URL not configured for PostgreSQL privileged fixture setup")
     else:
         db = PrivilegedSessionLocal()
+    db.expire_on_commit = False
     set_system_rls_bypass(db, True)
 
     org_a = Organization(
@@ -141,6 +142,8 @@ def reports_tenants():
         "token_admin_b": token_admin_b,
     }
     set_system_rls_bypass(db, False)
+    from app.database.session import set_session_tenant
+    set_session_tenant(db, org_a.id)
     yield payload
 
     try:

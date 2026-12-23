@@ -27,6 +27,7 @@ def stage1_tenants():
             pytest.skip("PRIVILEGED_DATABASE_URL not configured for PostgreSQL privileged fixture setup")
     else:
         db = PrivilegedSessionLocal()
+    db.expire_on_commit = False
     set_system_rls_bypass(db, True)
 
     org_a = Organization(name="Stage1 Org A", slug=f"s1-a-{uuid.uuid4().hex[:6]}", subscription_plan="pro")
