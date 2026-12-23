@@ -25,7 +25,15 @@ async def test_mitre_enrichment_and_compliance_sync():
        - Finding status transitions to 'resolved'.
        - Next compliance sync flips CIS-2.1.5 status to 'PASS'.
     """
-    db = SessionLocal()
+    from app.database.session import PrivilegedSessionLocal, set_session_tenant, set_system_rls_bypass
+    if PrivilegedSessionLocal is None:
+        db = SessionLocal()
+        if db.bind is not None and db.bind.dialect.name == "postgresql":
+            pytest.skip("PRIVILEGED_DATABASE_URL not configured for PostgreSQL privileged fixture setup")
+    else:
+        db = PrivilegedSessionLocal()
+    db.expire_on_commit = False
+    set_system_rls_bypass(db, True)
     org_id = uuid.uuid4()
     account_id = uuid.uuid4()
     slug = f"test-mitre-comp-{uuid.uuid4().hex[:8]}"
@@ -35,6 +43,8 @@ async def test_mitre_enrichment_and_compliance_sync():
         org = Organization(id=org_id, name="Test Mitre Compliance Org", slug=slug)
         db.add(org)
         db.commit()
+        set_system_rls_bypass(db, False)
+        set_session_tenant(db, org_id)
 
         account = CloudAccountV2(
             id=account_id,
@@ -133,6 +143,7 @@ async def test_mitre_enrichment_and_compliance_sync():
     finally:
         # Cleanup
         try:
+            set_system_rls_bypass(db, True)
             db.query(ComplianceControlResult).filter(ComplianceControlResult.organization_id == org_id).delete()
             db.query(Finding).filter(Finding.organization_id == org_id).delete()
             db.query(CloudAccountV2).filter(CloudAccountV2.organization_id == org_id).delete()
@@ -141,5 +152,6 @@ async def test_mitre_enrichment_and_compliance_sync():
         except Exception:
             db.rollback()
         finally:
+            set_system_rls_bypass(db, False)
             db.close()
 

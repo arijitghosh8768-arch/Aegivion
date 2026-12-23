@@ -17,7 +17,15 @@ async def test_incremental_diff_and_snapshots():
     2. Scan 2 (Unchanged Config): No new snapshot created; last_seen_at updated.
     3. Scan 3 (Changed Config): Generates AssetSnapshot (Version 2); CloudAsset updated.
     """
-    db = SessionLocal()
+    from app.database.session import PrivilegedSessionLocal, set_session_tenant, set_system_rls_bypass
+    if PrivilegedSessionLocal is None:
+        db = SessionLocal()
+        if db.bind is not None and db.bind.dialect.name == "postgresql":
+            pytest.skip("PRIVILEGED_DATABASE_URL not configured for PostgreSQL privileged fixture setup")
+    else:
+        db = PrivilegedSessionLocal()
+    db.expire_on_commit = False
+    set_system_rls_bypass(db, True)
     org_id = uuid.uuid4()
     account_id = uuid.uuid4()
     slug = f"test-inc-{uuid.uuid4().hex[:8]}"
@@ -27,6 +35,8 @@ async def test_incremental_diff_and_snapshots():
         org = Organization(id=org_id, name="Test Incremental Org", slug=slug)
         db.add(org)
         db.commit()
+        set_system_rls_bypass(db, False)
+        set_session_tenant(db, org_id)
 
         account = CloudAccountV2(
             id=account_id,
@@ -107,6 +117,7 @@ async def test_incremental_diff_and_snapshots():
     finally:
         # Cleanup
         try:
+            set_system_rls_bypass(db, True)
             db.query(AssetSnapshot).filter_by(asset_id="i-diff-test-001").delete()
             db.query(EC2InstanceAsset).filter_by(instance_id="i-diff-test-001").delete()
             db.query(CloudAsset).filter_by(resource_id="i-diff-test-001").delete()
@@ -116,5 +127,6 @@ async def test_incremental_diff_and_snapshots():
         except Exception:
             db.rollback()
         finally:
+            set_system_rls_bypass(db, False)
             db.close()
 
