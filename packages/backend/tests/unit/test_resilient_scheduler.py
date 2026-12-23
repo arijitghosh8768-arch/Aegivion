@@ -26,7 +26,14 @@ def test_botocore_adaptive_retry_config():
 @pytest.mark.asyncio
 async def test_periodic_aws_discovery_skips_running_scans():
     """Verify run_periodic_aws_discovery does not schedule duplicate scans if one is currently active"""
-    db = SessionLocal()
+    from app.database.session import PrivilegedSessionLocal, set_session_tenant, set_system_rls_bypass
+    if PrivilegedSessionLocal is None:
+        db = SessionLocal()
+        if db.bind is not None and db.bind.dialect.name == "postgresql":
+            pytest.skip("PRIVILEGED_DATABASE_URL not configured for PostgreSQL privileged fixture setup")
+    else:
+        db = PrivilegedSessionLocal()
+    set_system_rls_bypass(db, True)
     org_id = uuid.uuid4()
     account_id = uuid.uuid4()
     slug = f"test-periodic-{uuid.uuid4().hex[:8]}"
@@ -35,6 +42,8 @@ async def test_periodic_aws_discovery_skips_running_scans():
         org = Organization(id=org_id, name="Test Periodic Org", slug=slug)
         db.add(org)
         db.commit()
+        set_system_rls_bypass(db, False)
+        set_session_tenant(db, org_id)
 
         # Account whose last scan is overdue (10 hours ago)
         overdue_time = datetime.now(timezone.utc) - timedelta(hours=10)
@@ -66,6 +75,7 @@ async def test_periodic_aws_discovery_skips_running_scans():
 
     finally:
         try:
+            set_system_rls_bypass(db, True)
             db.query(ScanJob).filter_by(cloud_account_id=account_id).delete()
             db.query(CloudAccount).filter_by(id=account_id).delete()
             db.query(Organization).filter_by(id=org_id).delete()
@@ -73,12 +83,20 @@ async def test_periodic_aws_discovery_skips_running_scans():
         except Exception:
             db.rollback()
         finally:
+            set_system_rls_bypass(db, False)
             db.close()
 
 @pytest.mark.asyncio
 async def test_periodic_aws_discovery_triggers_overdue_scan():
     """Verify run_periodic_aws_discovery triggers scan when account is overdue and idle"""
-    db = SessionLocal()
+    from app.database.session import PrivilegedSessionLocal, set_session_tenant, set_system_rls_bypass
+    if PrivilegedSessionLocal is None:
+        db = SessionLocal()
+        if db.bind is not None and db.bind.dialect.name == "postgresql":
+            pytest.skip("PRIVILEGED_DATABASE_URL not configured for PostgreSQL privileged fixture setup")
+    else:
+        db = PrivilegedSessionLocal()
+    set_system_rls_bypass(db, True)
     org_id = uuid.uuid4()
     account_id = uuid.uuid4()
     slug = f"test-periodic-idle-{uuid.uuid4().hex[:8]}"
@@ -87,6 +105,8 @@ async def test_periodic_aws_discovery_triggers_overdue_scan():
         org = Organization(id=org_id, name="Test Periodic Idle Org", slug=slug)
         db.add(org)
         db.commit()
+        set_system_rls_bypass(db, False)
+        set_session_tenant(db, org_id)
 
         overdue_time = datetime.now(timezone.utc) - timedelta(hours=8)
         account = CloudAccount(
@@ -107,11 +127,13 @@ async def test_periodic_aws_discovery_triggers_overdue_scan():
 
     finally:
         try:
+            set_system_rls_bypass(db, True)
             db.query(CloudAccount).filter_by(id=account_id).delete()
             db.query(Organization).filter_by(id=org_id).delete()
             db.commit()
         except Exception:
             db.rollback()
         finally:
+            set_system_rls_bypass(db, False)
             db.close()
 

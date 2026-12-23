@@ -56,19 +56,29 @@ def _create_org_client(db, label: str):
 
 @pytest.fixture
 def two_org_clients():
-    db = next(get_db())
+    from app.database.session import PrivilegedSessionLocal, set_system_rls_bypass
+    if PrivilegedSessionLocal is None:
+        db = next(get_db())
+        if db.bind is not None and db.bind.dialect.name == "postgresql":
+            pytest.skip("PRIVILEGED_DATABASE_URL not configured for PostgreSQL privileged fixture setup")
+    else:
+        db = PrivilegedSessionLocal()
+    set_system_rls_bypass(db, True)
     client_a, org_a = _create_org_client(db, "a")
     client_b, org_b = _create_org_client(db, "b")
 
-    yield {
+    payload = {
         "db": db,
         "client_a": client_a,
         "org_a": org_a,
         "client_b": client_b,
         "org_b": org_b,
     }
+    set_system_rls_bypass(db, False)
+    yield payload
 
     try:
+        set_system_rls_bypass(db, True)
         db.query(CloudAccountV2).filter(CloudAccountV2.organization_id.in_([org_a.id, org_b.id])).delete(synchronize_session=False)
         db.delete(org_a)
         db.delete(org_b)
@@ -76,6 +86,7 @@ def two_org_clients():
     except Exception:
         db.rollback()
     finally:
+        set_system_rls_bypass(db, False)
         db.close()
 
 
