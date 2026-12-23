@@ -148,6 +148,7 @@ def rbac_remediation_tenants():
         ]
     )
     db.commit()
+    set_system_rls_bypass(db, False)
 
     sec = SecurityService()
     yield {
@@ -395,6 +396,7 @@ def test_findings_static_assets_route_not_shadowed_by_finding_id(rbac_remediatio
     )
     db.add(finding)
     db.commit()
+    set_system_rls_bypass(db, False)
 
     client = TestClient(app)
     viewer_headers = {"Authorization": f"Bearer {rbac_remediation_tenants['token_viewer_a']}"}

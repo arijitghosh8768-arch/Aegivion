@@ -91,6 +91,7 @@ def stage1_tenants():
     )
     db.add_all([finding_b, rel_b])
     db.commit()
+    set_system_rls_bypass(db, False)
 
     sec = SecurityService()
     yield {
