@@ -15,6 +15,26 @@ from app.models.invitation import Invitation
 from app.core.security import SecurityService
 
 
+def _open_priv_db():
+    import pytest
+    from app.database.session import PrivilegedSessionLocal, set_system_rls_bypass
+    if PrivilegedSessionLocal is None:
+        db = next(get_db())
+        if db.bind is not None and db.bind.dialect.name == "postgresql":
+            pytest.skip("PRIVILEGED_DATABASE_URL not configured for PostgreSQL privileged fixture setup")
+    else:
+        db = PrivilegedSessionLocal()
+    db.expire_on_commit = False
+    set_system_rls_bypass(db, True)
+    return db
+
+
+def _close_priv_db(db):
+    from app.database.session import set_system_rls_bypass
+    set_system_rls_bypass(db, False)
+    db.close()
+
+
 def _create_org_with_user(db, role_name="organization_admin", member_role="ORG_ADMIN", prefix="P2B1"):
     org = Organization(name=f"{prefix} {uuid.uuid4().hex[:6]}", slug=f"p2b1-{uuid.uuid4().hex[:6]}")
     db.add(org)
@@ -75,7 +95,7 @@ def test_unauthenticated_requests_return_401():
 
 
 def test_integration_scans_and_overview_enforce_tenant_isolation():
-    db = next(get_db())
+    db = _open_priv_db()
     org_a, _, client_a = _create_org_with_user(db, prefix="IntOrgA")
     org_b, _, _ = _create_org_with_user(db, prefix="IntOrgB")
 
@@ -145,11 +165,11 @@ def test_integration_scans_and_overview_enforce_tenant_isolation():
     finally:
         _cleanup_org(db, org_a.id)
         _cleanup_org(db, org_b.id)
-        db.close()
+        _close_priv_db(db)
 
 
 def test_billing_upgrade_rbac_and_admin_policy():
-    db = next(get_db())
+    db = _open_priv_db()
     org, _, admin_client = _create_org_with_user(db, role_name="organization_admin", member_role="ORG_ADMIN", prefix="BillAdmin")
 
     try:
@@ -189,11 +209,11 @@ def test_billing_upgrade_rbac_and_admin_policy():
         assert ok.json()["subscription_plan"] == "pro"
     finally:
         _cleanup_org(db, org.id)
-        db.close()
+        _close_priv_db(db)
 
 
 def test_invitations_list_rbac_and_org_settings_uuid():
-    db = next(get_db())
+    db = _open_priv_db()
     org_a, _, admin_a = _create_org_with_user(db, role_name="organization_admin", member_role="ORG_ADMIN", prefix="InvAdminA")
     org_b, _, _ = _create_org_with_user(db, role_name="organization_admin", member_role="ORG_ADMIN", prefix="InvAdminB")
 
@@ -236,4 +256,4 @@ def test_invitations_list_rbac_and_org_settings_uuid():
     finally:
         _cleanup_org(db, org_a.id)
         _cleanup_org(db, org_b.id)
-        db.close()
+        _close_priv_db(db)

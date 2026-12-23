@@ -19,6 +19,26 @@ from app.services.compliance_sync import sync_compliance_from_findings
 from security.pipeline.detection_pipeline import PipelineResult
 
 
+def _open_priv_db():
+    import pytest
+    from app.database.session import PrivilegedSessionLocal, set_system_rls_bypass
+    if PrivilegedSessionLocal is None:
+        db = next(get_db())
+        if db.bind is not None and db.bind.dialect.name == "postgresql":
+            pytest.skip("PRIVILEGED_DATABASE_URL not configured for PostgreSQL privileged fixture setup")
+    else:
+        db = PrivilegedSessionLocal()
+    db.expire_on_commit = False
+    set_system_rls_bypass(db, True)
+    return db
+
+
+def _close_priv_db(db):
+    from app.database.session import set_system_rls_bypass
+    set_system_rls_bypass(db, False)
+    db.close()
+
+
 def _setup_org(db, name_prefix="Phase2A Org"):
     org = Organization(name=f"{name_prefix} {uuid.uuid4().hex[:6]}", slug=f"p2a-{uuid.uuid4().hex[:6]}")
     db.add(org)
@@ -80,7 +100,7 @@ def _make_mock_aws_session(account_id="556501832657"):
 
 def test_scanner_tenant_isolation_preserves_other_org_findings():
     """Scanning Org A persists Org A findings and never deletes or modifies Org B's findings."""
-    db = next(get_db())
+    db = _open_priv_db()
     org_a, _, _ = _setup_org(db, "Org A")
     org_b, _, _ = _setup_org(db, "Org B")
 
@@ -154,12 +174,12 @@ def test_scanner_tenant_isolation_preserves_other_org_findings():
     finally:
         _cleanup_org(db, org_a.id)
         _cleanup_org(db, org_b.id)
-        db.close()
+        _close_priv_db(db)
 
 
 def test_detection_pipeline_distinguishes_all_four_states():
     """Verify rules_not_executed, rules_executed_zero_matches, and findings_persistence_failed states."""
-    db = next(get_db())
+    db = _open_priv_db()
     org_empty, _, _ = _setup_org(db, "Empty Org")
     org_clean, _, _ = _setup_org(db, "Clean Org")
 
@@ -251,12 +271,12 @@ def test_detection_pipeline_distinguishes_all_four_states():
     finally:
         _cleanup_org(db, org_empty.id)
         _cleanup_org(db, org_clean.id)
-        db.close()
+        _close_priv_db(db)
 
 
 def test_finding_status_update_succeeds_and_enforces_tenant_isolation():
     """PATCH /api/v1/findings/{id}/status succeeds without AttributeError and blocks cross-org updates."""
-    db = next(get_db())
+    db = _open_priv_db()
     org_a, _, client_a = _setup_org(db, "Status Org A")
     org_b, _, client_b = _setup_org(db, "Status Org B")
 
@@ -295,12 +315,12 @@ def test_finding_status_update_succeeds_and_enforces_tenant_isolation():
     finally:
         _cleanup_org(db, org_a.id)
         _cleanup_org(db, org_b.id)
-        db.close()
+        _close_priv_db(db)
 
 
 def test_correlation_engine_produces_real_chains_and_no_fabrication():
     """GET /api/v1/correlations matches actual Finding rule IDs and returns empty when none exist."""
-    db = next(get_db())
+    db = _open_priv_db()
     org, _, client = _setup_org(db, "Correlation Org")
 
     try:
@@ -365,12 +385,12 @@ def test_correlation_engine_produces_real_chains_and_no_fabrication():
         assert any("Privileged identity without MFA" in c["title"] for c in chains)
     finally:
         _cleanup_org(db, org.id)
-        db.close()
+        _close_priv_db(db)
 
 
 def test_partial_finding_persistence_failure_never_reports_findings_persisted():
     """Partial persistence failure returns partial_persistence_failure and preserves persisted findings."""
-    db = next(get_db())
+    db = _open_priv_db()
     org, _, _ = _setup_org(db, "Partial Persist Org")
 
     try:
@@ -445,12 +465,12 @@ def test_partial_finding_persistence_failure_never_reports_findings_persisted():
         assert db.query(Finding).filter(Finding.id == existing_finding.id).first() is not None
     finally:
         _cleanup_org(db, org.id)
-        db.close()
+        _close_priv_db(db)
 
 
 def test_compliance_marks_unevaluated_services_not_assessed_when_only_s3_exists():
     """Org with only S3 assets marks S3 controls PASS/FAIL and RDS/IAM/SG controls NOT_ASSESSED."""
-    db = next(get_db())
+    db = _open_priv_db()
     org, _, _ = _setup_org(db, "S3 Only Compliance Org")
 
     try:
@@ -501,12 +521,12 @@ def test_compliance_marks_unevaluated_services_not_assessed_when_only_s3_exists(
         assert results["CIS-5.3"] == "NOT_ASSESSED"
     finally:
         _cleanup_org(db, org.id)
-        db.close()
+        _close_priv_db(db)
 
 
 def test_viewer_without_manage_findings_gets_403_on_status_and_scan():
     """Users lacking manage_findings permission receive 403 on status updates and scan triggers."""
-    db = next(get_db())
+    db = _open_priv_db()
     org, _, _ = _setup_org(db, "RBAC Org")
 
     try:
@@ -546,12 +566,12 @@ def test_viewer_without_manage_findings_gets_403_on_status_and_scan():
         assert res_scan.status_code == 403
     finally:
         _cleanup_org(db, org.id)
-        db.close()
+        _close_priv_db(db)
 
 
 def test_real_sqlalchemy_persistence_exception_triggers_rollback_and_failure():
     """A real SQLAlchemyError during DetectionPipeline commit rolls back and reports findings_persistence_failed."""
-    db = next(get_db())
+    db = _open_priv_db()
     org, _, _ = _setup_org(db, "SQL Error Org")
 
     try:
@@ -610,12 +630,12 @@ def test_real_sqlalchemy_persistence_exception_triggers_rollback_and_failure():
     finally:
         db.rollback()
         _cleanup_org(db, org.id)
-        db.close()
+        _close_priv_db(db)
 
 
 def test_cross_tenant_account_id_rejected_and_scan_http_endpoint_sanitizes_500():
     """Cross-tenant account_id is rejected, and POST /v1/findings/scan works via TestClient and sanitizes 500s."""
-    db = next(get_db())
+    db = _open_priv_db()
     org_a, _, client_a = _setup_org(db, "Scan HTTP Org A")
     org_b, _, _ = _setup_org(db, "Scan HTTP Org B")
 
@@ -653,12 +673,12 @@ def test_cross_tenant_account_id_rejected_and_scan_http_endpoint_sanitizes_500()
     finally:
         _cleanup_org(db, org_a.id)
         _cleanup_org(db, org_b.id)
-        db.close()
+        _close_priv_db(db)
 
 
 def test_compliance_sync_skipped_on_persistence_failures_and_runs_on_success():
     """Verify compliance sync is skipped on partial/complete persistence failures and runs on success."""
-    db = next(get_db())
+    db = _open_priv_db()
     org, _, _ = _setup_org(db, "Compliance Gate Org")
 
     try:
@@ -731,4 +751,4 @@ def test_compliance_sync_skipped_on_persistence_failures_and_runs_on_success():
                 assert mock_sync.call_count == 0
     finally:
         _cleanup_org(db, org.id)
-        db.close()
+        _close_priv_db(db)
