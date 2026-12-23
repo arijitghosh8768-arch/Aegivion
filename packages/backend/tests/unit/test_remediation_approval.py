@@ -101,6 +101,7 @@ def test_remediation_approval_workflow_success(org_and_user):
     # Override dependencies
     app.dependency_overrides[get_current_user] = lambda: admin
     app.dependency_overrides[get_current_organization] = lambda: org_id
+    app.dependency_overrides[get_db] = lambda: db
     client = TestClient(app)
 
     try:
@@ -152,6 +153,7 @@ def test_remediation_approval_fails_when_expired(org_and_user):
 
     app.dependency_overrides[get_current_user] = lambda: admin
     app.dependency_overrides[get_current_organization] = lambda: org_id
+    app.dependency_overrides[get_db] = lambda: db
     client = TestClient(app)
 
     try:
@@ -200,6 +202,7 @@ def test_remediation_rejection_workflow(org_and_user):
 
     app.dependency_overrides[get_current_user] = lambda: admin
     app.dependency_overrides[get_current_organization] = lambda: org_id
+    app.dependency_overrides[get_db] = lambda: db
     client = TestClient(app)
 
     try:

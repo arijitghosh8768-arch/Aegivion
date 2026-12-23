@@ -249,6 +249,7 @@ def test_execute_endpoint_rejects_unapproved_plan(test_setup):
 
     app.dependency_overrides[get_current_user] = lambda: admin
     app.dependency_overrides[get_current_organization] = lambda: org_id
+    app.dependency_overrides[get_db] = lambda: db
     client = TestClient(app)
 
     try:
