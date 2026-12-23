@@ -20,6 +20,7 @@ def org_and_user():
             pytest.skip("PRIVILEGED_DATABASE_URL not configured for PostgreSQL privileged fixture setup")
     else:
         db = PrivilegedSessionLocal()
+    db.expire_on_commit = False
     set_system_rls_bypass(db, True)
     slug = f"appr-org-{uuid.uuid4().hex[:8]}"
     org = Organization(name="Approval Test Org", slug=slug)

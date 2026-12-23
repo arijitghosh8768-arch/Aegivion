@@ -19,6 +19,7 @@ def auth_client():
             pytest.skip("PRIVILEGED_DATABASE_URL not configured for PostgreSQL privileged fixture setup")
     else:
         db = PrivilegedSessionLocal()
+    db.expire_on_commit = False
     set_system_rls_bypass(db, True)
     org = Organization(name="Cloud Account Test Org", slug=f"ca-org-{uuid.uuid4().hex[:6]}")
     db.add(org)
@@ -58,6 +59,8 @@ def auth_client():
         "db": db
     }
     set_system_rls_bypass(db, False)
+    from app.database.session import set_session_tenant
+    set_session_tenant(db, org.id)
     yield payload
 
     try:
