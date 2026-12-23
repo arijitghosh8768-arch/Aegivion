@@ -1,11 +1,14 @@
 from datetime import datetime, timezone
-from sqlalchemy import Column, DateTime, Float, ForeignKey, String
+from sqlalchemy import Column, DateTime, Float, ForeignKey, String, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from app.database.base import BaseModel
 
 
 class AgentHeartbeat(BaseModel):
     __tablename__ = "agent_heartbeats"
+    __table_args__ = (
+        UniqueConstraint("organization_id", "worker", name="uq_agent_heartbeats_org_worker"),
+    )
 
     organization_id = Column(
         UUID(as_uuid=True),

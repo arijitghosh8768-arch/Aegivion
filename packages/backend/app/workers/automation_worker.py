@@ -160,24 +160,56 @@ async def run_worker_tick(last_periodic_check: datetime) -> datetime:
     return last_periodic_check
 
 
+def ensure_agent_heartbeats(db) -> int:
+    """Ensure each existing organization has initial AgentHeartbeat rows without synthetic org UUIDs."""
+    from app.models.organization import Organization
+
+    org_ids = [row[0] for row in db.query(Organization.id).all()]
+    if not org_ids:
+        return 0
+
+    existing = set(db.query(AgentHeartbeat.organization_id, AgentHeartbeat.worker).all())
+    now = datetime.now(timezone.utc)
+    workers = ["discovery", "remediation", "threat-intel"]
+    rows = [
+        {
+            "id": uuid.uuid4(),
+            "organization_id": org_id,
+            "worker": w,
+            "status": "RUNNING",
+            "last_heartbeat": now,
+            "current_activity": "Initializing...",
+        }
+        for org_id in org_ids
+        for w in workers
+        if (org_id, w) not in existing
+    ]
+    if not rows:
+        return 0
+
+    bind = db.get_bind() if hasattr(db, "get_bind") else None
+    if bind is not None and getattr(bind.dialect, "name", None) == "postgresql":
+        from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+        stmt = (
+            pg_insert(AgentHeartbeat)
+            .values(rows)
+            .on_conflict_do_nothing(index_elements=["organization_id", "worker"])
+        )
+        result = db.execute(stmt)
+        return result.rowcount or len(rows)
+
+    for row in rows:
+        db.add(AgentHeartbeat(**row))
+    return len(rows)
+
+
 async def automation_worker_loop():
     logger.info("Starting Master Automation Worker Loop with Resilient Periodic AWS Sync...")
     db = _open_worker_db()
     try:
         with system_rls_bypass(db):
-            # Initialize mock agent heartbeats if none exist
-            workers = ["discovery", "remediation", "threat-intel"]
-            for w in workers:
-                hb = db.query(AgentHeartbeat).filter_by(worker=w).first()
-                if not hb:
-                    hb = AgentHeartbeat(
-                        id=uuid.uuid4(),
-                        worker=w,
-                        status="RUNNING",
-                        current_activity="Initializing...",
-                        organization_id=uuid.uuid4()
-                    )
-                    db.add(hb)
+            ensure_agent_heartbeats(db)
             db.commit()
     except Exception as e:
         logger.error(f"Error initializing automation worker: {e}")
