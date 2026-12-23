@@ -148,10 +148,9 @@ def rbac_remediation_tenants():
         ]
     )
     db.commit()
-    set_system_rls_bypass(db, False)
 
     sec = SecurityService()
-    yield {
+    payload = {
         "org_a": org_a,
         "org_b": org_b,
         "plan_a_active": plan_a_active,
@@ -173,6 +172,8 @@ def rbac_remediation_tenants():
             user_id=str(viewer_a.id), org_id=str(org_a.id), role="guest"
         ),
     }
+    set_system_rls_bypass(db, False)
+    yield payload
 
     try:
         db.delete(org_a)

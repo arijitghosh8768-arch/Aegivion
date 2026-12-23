@@ -50,7 +50,14 @@ def _setup_tenant(db, label: str):
 
 @pytest.fixture
 def sync_tenants():
-    db = next(get_db())
+    from app.database.session import PrivilegedSessionLocal, set_system_rls_bypass
+    if PrivilegedSessionLocal is None:
+        db = next(get_db())
+        if db.bind is not None and db.bind.dialect.name == "postgresql":
+            pytest.skip("PRIVILEGED_DATABASE_URL not configured for PostgreSQL privileged fixture setup")
+    else:
+        db = PrivilegedSessionLocal()
+    set_system_rls_bypass(db, True)
     client_a, org_a = _setup_tenant(db, "a")
     client_b, org_b = _setup_tenant(db, "b")
 
@@ -116,9 +123,12 @@ def sync_tenants():
     db.add(finding)
     db.commit()
 
-    yield {"client_a": client_a, "client_b": client_b, "org_a": org_a, "org_b": org_b}
+    payload = {"client_a": client_a, "client_b": client_b, "org_a": org_a, "org_b": org_b}
+    set_system_rls_bypass(db, False)
+    yield payload
 
     try:
+        set_system_rls_bypass(db, True)
         db.query(AssetRelationship).filter(AssetRelationship.organization_id == org_a.id).delete(synchronize_session=False)
         db.query(Finding).filter(Finding.organization_id == org_a.id).delete(synchronize_session=False)
         db.query(CloudAsset).filter(CloudAsset.account_id == acc.id).delete(synchronize_session=False)
@@ -129,6 +139,7 @@ def sync_tenants():
     except Exception:
         db.rollback()
     finally:
+        set_system_rls_bypass(db, False)
         db.close()
 
 

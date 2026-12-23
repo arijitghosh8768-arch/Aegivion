@@ -12,7 +12,14 @@ from app.models.organization_member import OrganizationMember
 
 @pytest.fixture
 def auth_client():
-    db = next(get_db())
+    from app.database.session import PrivilegedSessionLocal, set_system_rls_bypass
+    if PrivilegedSessionLocal is None:
+        db = next(get_db())
+        if db.bind is not None and db.bind.dialect.name == "postgresql":
+            pytest.skip("PRIVILEGED_DATABASE_URL not configured for PostgreSQL privileged fixture setup")
+    else:
+        db = PrivilegedSessionLocal()
+    set_system_rls_bypass(db, True)
     org = Organization(name="Cloud Account Test Org", slug=f"ca-org-{uuid.uuid4().hex[:6]}")
     db.add(org)
     db.flush()
@@ -45,18 +52,22 @@ def auth_client():
     client = TestClient(app)
     client.headers.update({"Authorization": f"Bearer {token}"})
 
-    yield {
+    payload = {
         "client": client,
         "org_id": str(org.id),
         "db": db
     }
+    set_system_rls_bypass(db, False)
+    yield payload
 
     try:
+        set_system_rls_bypass(db, True)
         db.delete(org)
         db.commit()
     except Exception:
         db.rollback()
     finally:
+        set_system_rls_bypass(db, False)
         db.close()
 
 def test_add_cloud_account_with_iam_role(auth_client):
