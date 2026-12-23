@@ -19,7 +19,14 @@ from app.cloud.aws.client import AWSSessionError
 
 @pytest.fixture
 def scan_org_client():
-    db = next(get_db())
+    from app.database.session import PrivilegedSessionLocal, set_session_tenant, set_system_rls_bypass
+    if PrivilegedSessionLocal is None:
+        db = next(get_db())
+        if db.bind is not None and db.bind.dialect.name == "postgresql":
+            pytest.skip("PRIVILEGED_DATABASE_URL not configured for PostgreSQL privileged fixture setup")
+    else:
+        db = PrivilegedSessionLocal()
+    set_system_rls_bypass(db, True)
     org = Organization(name="Scan Org", slug=f"scan-org-{uuid.uuid4().hex[:6]}")
     db.add(org)
     db.flush()
@@ -73,12 +80,15 @@ def scan_org_client():
     token = SecurityService().create_access_token(
         user_id=str(user.id), org_id=str(org.id), role="organization_admin"
     )
+    set_system_rls_bypass(db, False)
+    set_session_tenant(db, org.id)
     client = TestClient(app)
     client.headers.update({"Authorization": f"Bearer {token}"})
 
     yield {"client": client, "db": db, "org": org, "acc_id": acc_id}
 
     try:
+        set_system_rls_bypass(db, True)
         db.query(CloudAsset).filter(CloudAsset.account_id == acc_id).delete(synchronize_session=False)
         db.query(CloudAccount).filter(CloudAccount.organization_id == org.id).delete(synchronize_session=False)
         db.query(CloudAccountV2).filter(CloudAccountV2.organization_id == org.id).delete(synchronize_session=False)
@@ -87,6 +97,7 @@ def scan_org_client():
     except Exception:
         db.rollback()
     finally:
+        set_system_rls_bypass(db, False)
         db.close()
 
 

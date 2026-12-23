@@ -15,7 +15,14 @@ from app.core.security import SecurityService
 
 @pytest.fixture
 def setup_billing_tenant():
-    db = next(get_db())
+    from app.database.session import PrivilegedSessionLocal, set_session_tenant, set_system_rls_bypass
+    if PrivilegedSessionLocal is None:
+        db = next(get_db())
+        if db.bind is not None and db.bind.dialect.name == "postgresql":
+            pytest.skip("PRIVILEGED_DATABASE_URL not configured for PostgreSQL privileged fixture setup")
+    else:
+        db = PrivilegedSessionLocal()
+    set_system_rls_bypass(db, True)
     org = Organization(name="SaaS Limit Org", slug=f"saas-lim-{uuid.uuid4().hex[:6]}", subscription_plan="free")
     db.add(org)
     db.flush()
@@ -62,6 +69,8 @@ def setup_billing_tenant():
     db.commit()
 
     token = SecurityService().create_access_token(user_id=str(user.id), org_id=str(org.id), role="organization_admin")
+    set_system_rls_bypass(db, False)
+    set_session_tenant(db, org.id)
     client = TestClient(app)
     client.headers.update({"Authorization": f"Bearer {token}"})
 
@@ -72,11 +81,13 @@ def setup_billing_tenant():
     }
 
     try:
+        set_system_rls_bypass(db, True)
         db.delete(org)
         db.commit()
     except Exception:
         db.rollback()
     finally:
+        set_system_rls_bypass(db, False)
         db.close()
 
 def test_billing_usage_endpoint(setup_billing_tenant):
