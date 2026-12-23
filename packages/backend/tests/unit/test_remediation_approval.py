@@ -13,11 +13,21 @@ from app.models.organization import Organization
 
 @pytest.fixture
 def org_and_user():
-    db = next(get_db())
+    from app.database.session import PrivilegedSessionLocal, set_session_tenant, set_system_rls_bypass
+    if PrivilegedSessionLocal is None:
+        db = next(get_db())
+        if db.bind is not None and db.bind.dialect.name == "postgresql":
+            pytest.skip("PRIVILEGED_DATABASE_URL not configured for PostgreSQL privileged fixture setup")
+    else:
+        db = PrivilegedSessionLocal()
+    set_system_rls_bypass(db, True)
     slug = f"appr-org-{uuid.uuid4().hex[:8]}"
     org = Organization(name="Approval Test Org", slug=slug)
     db.add(org)
     db.commit()
+    org_id = org.id
+    set_system_rls_bypass(db, False)
+    set_session_tenant(db, org_id)
 
     admin_id = uuid.uuid4()
     viewer_id = uuid.uuid4()
@@ -45,11 +55,13 @@ def org_and_user():
 
     # Teardown
     try:
+        set_system_rls_bypass(db, True)
         db.delete(org)
         db.commit()
     except Exception:
         db.rollback()
     finally:
+        set_system_rls_bypass(db, False)
         db.close()
 
 def test_remediation_approval_workflow_success(org_and_user):
