@@ -15,11 +15,20 @@ from app.cloud.aws.remediation_executor import RemediationExecutor
 
 @pytest.fixture
 def test_setup():
-    db = next(get_db())
+    from app.database.session import PrivilegedSessionLocal, set_session_tenant, set_system_rls_bypass
+    if PrivilegedSessionLocal is None:
+        db = next(get_db())
+        if db.bind is not None and db.bind.dialect.name == "postgresql":
+            pytest.skip("PRIVILEGED_DATABASE_URL not configured for PostgreSQL privileged fixture setup")
+    else:
+        db = PrivilegedSessionLocal()
+    set_system_rls_bypass(db, True)
     org_id = uuid.uuid4()
     org = Organization(id=org_id, name="Verify Rollback Org", slug=f"vr-org-{org_id.hex[:8]}")
     db.add(org)
     db.commit()
+    set_system_rls_bypass(db, False)
+    set_session_tenant(db, org_id)
 
     admin_user = {
         "id": uuid.uuid4(),
@@ -36,11 +45,13 @@ def test_setup():
 
     # Teardown
     try:
+        set_system_rls_bypass(db, True)
         db.delete(org)
         db.commit()
     except Exception:
         db.rollback()
     finally:
+        set_system_rls_bypass(db, False)
         db.close()
 
 def test_post_execution_verification_marks_finding_resolved(test_setup):
