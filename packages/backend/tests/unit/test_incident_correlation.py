@@ -10,6 +10,25 @@ from app.models.incident import Incident
 from app.models.cloud import AssetRelationship
 from app.cloud.aws.scan.orchestrator import ScanOrchestrator
 
+
+def _open_priv_db():
+    from app.database.session import PrivilegedSessionLocal, set_system_rls_bypass
+    if PrivilegedSessionLocal is None:
+        db = SessionLocal()
+        if db.bind is not None and db.bind.dialect.name == "postgresql":
+            pytest.skip("PRIVILEGED_DATABASE_URL not configured for PostgreSQL privileged fixture setup")
+    else:
+        db = PrivilegedSessionLocal()
+    db.expire_on_commit = False
+    set_system_rls_bypass(db, True)
+    return db
+
+
+def _close_priv_db(db):
+    from app.database.session import set_system_rls_bypass
+    set_system_rls_bypass(db, False)
+    db.close()
+
 @pytest.mark.asyncio
 async def test_incident_correlation_and_idempotency():
     """
@@ -20,7 +39,7 @@ async def test_incident_correlation_and_idempotency():
     4. On subsequent scan runs with the same findings/assets, updates existing incident idempotently
        (no duplicate rows created).
     """
-    db = SessionLocal()
+    db = _open_priv_db()
     org_id = uuid.uuid4()
     account_id = uuid.uuid4()
     slug = f"test-corr-org-{uuid.uuid4().hex[:8]}"
@@ -177,4 +196,4 @@ async def test_incident_correlation_and_idempotency():
         except Exception:
             db.rollback()
         finally:
-            db.close()
+            _close_priv_db(db)

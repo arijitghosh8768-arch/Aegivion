@@ -8,6 +8,25 @@ from app.models.cloud_account import CloudAccountV2
 from app.models.organization import Organization
 from app.database.session import SessionLocal
 
+
+def _open_priv_db():
+    from app.database.session import PrivilegedSessionLocal, set_system_rls_bypass
+    if PrivilegedSessionLocal is None:
+        db = SessionLocal()
+        if db.bind is not None and db.bind.dialect.name == "postgresql":
+            pytest.skip("PRIVILEGED_DATABASE_URL not configured for PostgreSQL privileged fixture setup")
+    else:
+        db = PrivilegedSessionLocal()
+    db.expire_on_commit = False
+    set_system_rls_bypass(db, True)
+    return db
+
+
+def _close_priv_db(db):
+    from app.database.session import set_system_rls_bypass
+    set_system_rls_bypass(db, False)
+    db.close()
+
 def test_crypto_roundtrip():
     """Verify encrypt_field and decrypt_field work accurately."""
     plaintext = "super-secret-aws-key-12345!@#"
@@ -37,7 +56,7 @@ def test_cloud_account_encryption_at_rest():
     1. Python attribute access yields decrypted plaintext.
     2. Direct raw SQL execution on the database yields encrypted ciphertext.
     """
-    db = SessionLocal()
+    db = _open_priv_db()
     org_id = uuid.uuid4()
     org_slug = f"test-org-{uuid.uuid4().hex[:8]}"
     org = Organization(id=org_id, name="Encryption Test Org", slug=org_slug)
@@ -93,13 +112,44 @@ def test_cloud_account_encryption_at_rest():
         db.delete(account)
         db.delete(org)
         db.commit()
-        db.close()
+        _close_priv_db(db)
+
+
+def test_decrypt_field_empty_and_wrong_key_and_corrupted_tokens():
+    from unittest.mock import patch
+    from cryptography.fernet import Fernet
+    from app.core.crypto import CredentialDecryptionError
+
+    assert decrypt_field("") == ""
+
+    # Valid Fernet key roundtrip
+    fernet_key = Fernet.generate_key().decode()
+    with patch("app.core.crypto.settings.ENCRYPTION_KEY", fernet_key):
+        token = encrypt_field("my-secret")
+        assert decrypt_field(token) == "my-secret"
+
+    # Wrong key raises CredentialDecryptionError instead of returning raw ciphertext
+    other_key = Fernet.generate_key().decode()
+    with patch("app.core.crypto.settings.ENCRYPTION_KEY", other_key):
+        with pytest.raises(CredentialDecryptionError, match="Unable to decrypt stored credential"):
+            decrypt_field(token)
+
+    # Corrupted Fernet / versioned token raises CredentialDecryptionError
+    with pytest.raises(CredentialDecryptionError):
+        decrypt_field("gAAAAABcorrupted-invalid-token")
+    with pytest.raises(CredentialDecryptionError):
+        decrypt_field("enc:v2:k1:gAAAAABcorrupted")
+
+    # SHA-256-derived passphrase key roundtrip
+    with patch("app.core.crypto.settings.ENCRYPTION_KEY", "a-passphrase-key-at-least-32-chars"):
+        derived_tok = encrypt_field("derived-secret")
+        assert decrypt_field(derived_tok) == "derived-secret"
 
 def test_cloud_account_v2_encryption_at_rest():
     """
     Verify CloudAccountV2 external_id is encrypted at rest.
     """
-    db = SessionLocal()
+    db = _open_priv_db()
     org_id = uuid.uuid4()
     org_slug = f"test-org-v2-{uuid.uuid4().hex[:8]}"
     org = Organization(id=org_id, name="Encryption Test Org V2", slug=org_slug)
@@ -141,4 +191,35 @@ def test_cloud_account_v2_encryption_at_rest():
         db.delete(account)
         db.delete(org)
         db.commit()
-        db.close()
+        _close_priv_db(db)
+
+
+def test_decrypt_field_empty_and_wrong_key_and_corrupted_tokens():
+    from unittest.mock import patch
+    from cryptography.fernet import Fernet
+    from app.core.crypto import CredentialDecryptionError
+
+    assert decrypt_field("") == ""
+
+    # Valid Fernet key roundtrip
+    fernet_key = Fernet.generate_key().decode()
+    with patch("app.core.crypto.settings.ENCRYPTION_KEY", fernet_key):
+        token = encrypt_field("my-secret")
+        assert decrypt_field(token) == "my-secret"
+
+    # Wrong key raises CredentialDecryptionError instead of returning raw ciphertext
+    other_key = Fernet.generate_key().decode()
+    with patch("app.core.crypto.settings.ENCRYPTION_KEY", other_key):
+        with pytest.raises(CredentialDecryptionError, match="Unable to decrypt stored credential"):
+            decrypt_field(token)
+
+    # Corrupted Fernet / versioned token raises CredentialDecryptionError
+    with pytest.raises(CredentialDecryptionError):
+        decrypt_field("gAAAAABcorrupted-invalid-token")
+    with pytest.raises(CredentialDecryptionError):
+        decrypt_field("enc:v2:k1:gAAAAABcorrupted")
+
+    # SHA-256-derived passphrase key roundtrip
+    with patch("app.core.crypto.settings.ENCRYPTION_KEY", "a-passphrase-key-at-least-32-chars"):
+        derived_tok = encrypt_field("derived-secret")
+        assert decrypt_field(derived_tok) == "derived-secret"

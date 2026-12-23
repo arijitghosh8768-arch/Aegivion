@@ -16,6 +16,25 @@ from app.cloud.aws.sync import AWSCloudSync
 from app.repositories.asset_repository import AssetRepository
 
 
+def _open_priv_db():
+    from app.database.session import PrivilegedSessionLocal, set_system_rls_bypass
+    if PrivilegedSessionLocal is None:
+        db = next(get_db())
+        if db.bind is not None and db.bind.dialect.name == "postgresql":
+            pytest.skip("PRIVILEGED_DATABASE_URL not configured for PostgreSQL privileged fixture setup")
+    else:
+        db = PrivilegedSessionLocal()
+    db.expire_on_commit = False
+    set_system_rls_bypass(db, True)
+    return db
+
+
+def _close_priv_db(db):
+    from app.database.session import set_system_rls_bypass
+    set_system_rls_bypass(db, False)
+    db.close()
+
+
 def _create_org_with_admin(db, name_prefix="Mapping Org"):
     org = Organization(name=f"{name_prefix} {uuid.uuid4().hex[:6]}", slug=f"map-org-{uuid.uuid4().hex[:6]}")
     db.add(org)
@@ -94,7 +113,7 @@ def _make_fake_collector(resource_id: str, name: str = "test-vpc"):
 
 def test_v1_exists_v2_missing_provisions_v2_reusing_v1_uuid_and_links_assets():
     """When only a V1 CloudAccount exists, sync provisions V2 reusing V1 UUID and persists non-NULL account_id."""
-    db = next(get_db())
+    db = _open_priv_db()
     org, _, _ = _create_org_with_admin(db, "V1 Only Org")
     v1_id = uuid.uuid4()
     res_id = f"vpc-{uuid.uuid4().hex[:8]}"
@@ -145,12 +164,12 @@ def test_v1_exists_v2_missing_provisions_v2_reusing_v1_uuid_and_links_assets():
         assert assets[0].account_id == v1_id
     finally:
         _cleanup_org(db, org.id, [res_id])
-        db.close()
+        _close_priv_db(db)
 
 
 def test_pending_v2_preserved_and_duplicate_connect_idempotent():
     """Connecting and reconnecting preserves pending V2 initiation record and does not create duplicate accounts."""
-    db = next(get_db())
+    db = _open_priv_db()
     org, _, client = _create_org_with_admin(db, "Pending Preserve Org")
     pending_id = uuid.uuid4()
     pending_ext_id = f"aegivion-pending-{uuid.uuid4().hex[:8]}"
@@ -226,12 +245,12 @@ def test_pending_v2_preserved_and_duplicate_connect_idempotent():
         assert len(v1_rows) == 1
     finally:
         _cleanup_org(db, org.id)
-        db.close()
+        _close_priv_db(db)
 
 
 def test_null_account_id_asset_backfilled_and_repeated_scans_idempotent():
     """Existing NULL account_id AWS assets are safely linked and repeated scans do not create duplicates."""
-    db = next(get_db())
+    db = _open_priv_db()
     org, _, _ = _create_org_with_admin(db, "Backfill Idempotent Org")
     acc_id = uuid.uuid4()
     res_id = f"sg-{uuid.uuid4().hex[:8]}"
@@ -317,12 +336,12 @@ def test_null_account_id_asset_backfilled_and_repeated_scans_idempotent():
         assert rels[0].cloud_account_id == acc_id
     finally:
         _cleanup_org(db, org.id, [res_id])
-        db.close()
+        _close_priv_db(db)
 
 
 def test_cross_tenant_asset_access_rejected_and_isolated():
     """Assets linked to Org A cannot be read by Org B, and Org B sync cannot claim Org A's account."""
-    db = next(get_db())
+    db = _open_priv_db()
     org_a, _, _ = _create_org_with_admin(db, "Org A")
     org_b, _, _ = _create_org_with_admin(db, "Org B")
     acc_a_id = uuid.uuid4()
@@ -378,12 +397,12 @@ def test_cross_tenant_asset_access_rejected_and_isolated():
     finally:
         _cleanup_org(db, org_a.id, [res_a_id])
         _cleanup_org(db, org_b.id)
-        db.close()
+        _close_priv_db(db)
 
 
 def test_account_mapping_failure_aborts_persistence_without_null_assets():
     """If no V1 or V2 account mapping can be resolved, persistence aborts loudly and writes zero NULL assets."""
-    db = next(get_db())
+    db = _open_priv_db()
     org, _, _ = _create_org_with_admin(db, "Unmapped Org")
     missing_acc_id = uuid.uuid4()
     res_id = f"ec2-{uuid.uuid4().hex[:8]}"
@@ -407,4 +426,4 @@ def test_account_mapping_failure_aborts_persistence_without_null_assets():
         assert db.query(CloudAsset).filter(CloudAsset.resource_id == res_id).count() == 0
     finally:
         _cleanup_org(db, org.id, [res_id])
-        db.close()
+        _close_priv_db(db)

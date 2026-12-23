@@ -8,6 +8,25 @@ from app.models.organization import Organization
 from app.models.finding import Finding
 from security.pipeline.detection_pipeline import DetectionPipeline
 
+
+def _open_priv_db():
+    from app.database.session import PrivilegedSessionLocal, set_system_rls_bypass
+    if PrivilegedSessionLocal is None:
+        db = SessionLocal()
+        if db.bind is not None and db.bind.dialect.name == "postgresql":
+            pytest.skip("PRIVILEGED_DATABASE_URL not configured for PostgreSQL privileged fixture setup")
+    else:
+        db = PrivilegedSessionLocal()
+    db.expire_on_commit = False
+    set_system_rls_bypass(db, True)
+    return db
+
+
+def _close_priv_db(db):
+    from app.database.session import set_system_rls_bypass
+    set_system_rls_bypass(db, False)
+    db.close()
+
 @pytest.mark.asyncio
 async def test_detection_pipeline_sha256_fingerprint_and_occurrence_tracking():
     """
@@ -17,7 +36,7 @@ async def test_detection_pipeline_sha256_fingerprint_and_occurrence_tracking():
     3. Scan 2: Finds record via fingerprint, updates last_seen, increments occurrence_count to 2, does NOT insert duplicate.
     4. Scan 3 (Reopen): If status was resolved, automatically reopens to 'open' and sets reopened_at.
     """
-    db = SessionLocal()
+    db = _open_priv_db()
     org_id = uuid.uuid4()
     slug = f"test-sha256-{uuid.uuid4().hex[:8]}"
 
@@ -115,4 +134,4 @@ async def test_detection_pipeline_sha256_fingerprint_and_occurrence_tracking():
         except Exception:
             db.rollback()
         finally:
-            db.close()
+            _close_priv_db(db)
