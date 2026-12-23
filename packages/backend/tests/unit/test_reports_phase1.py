@@ -20,7 +20,14 @@ from app.models.user import User
 
 @pytest.fixture
 def reports_tenants():
-    db = next(get_db())
+    from app.database.session import PrivilegedSessionLocal, set_system_rls_bypass
+    if PrivilegedSessionLocal is None:
+        db = next(get_db())
+        if db.bind is not None and db.bind.dialect.name == "postgresql":
+            pytest.skip("PRIVILEGED_DATABASE_URL not configured for PostgreSQL privileged fixture setup")
+    else:
+        db = PrivilegedSessionLocal()
+    set_system_rls_bypass(db, True)
 
     org_a = Organization(
         name="Reports Org A",
@@ -124,7 +131,7 @@ def reports_tenants():
         user_id=str(admin_b.id), org_id=str(org_b.id), role="organization_admin"
     )
 
-    yield {
+    payload = {
         "db": db,
         "org_a": org_a,
         "org_b": org_b,
@@ -133,8 +140,11 @@ def reports_tenants():
         "token_viewer_a": token_viewer_a,
         "token_admin_b": token_admin_b,
     }
+    set_system_rls_bypass(db, False)
+    yield payload
 
     try:
+        set_system_rls_bypass(db, True)
         db.query(GeneratedReport).filter(
             GeneratedReport.organization_id.in_([org_a.id, org_b.id])
         ).delete(synchronize_session=False)
@@ -147,6 +157,7 @@ def reports_tenants():
     except Exception:
         db.rollback()
     finally:
+        set_system_rls_bypass(db, False)
         db.close()
 
 

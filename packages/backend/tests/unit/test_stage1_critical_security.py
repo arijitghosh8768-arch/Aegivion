@@ -91,10 +91,9 @@ def stage1_tenants():
     )
     db.add_all([finding_b, rel_b])
     db.commit()
-    set_system_rls_bypass(db, False)
 
     sec = SecurityService()
-    yield {
+    tokens = {
         "org_a": org_a,
         "org_b": org_b,
         "finding_b": finding_b,
@@ -103,6 +102,8 @@ def stage1_tenants():
         "token_guest_a": sec.create_access_token(user_id=str(user_a.id), org_id=str(org_a.id), role="guest"),
         "token_super": sec.create_access_token(user_id=str(user_a.id), org_id=str(org_a.id), role="superadmin"),
     }
+    set_system_rls_bypass(db, False)
+    yield tokens
 
     try:
         db.delete(org_a)
