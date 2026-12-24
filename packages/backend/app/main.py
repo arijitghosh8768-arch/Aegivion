@@ -108,7 +108,8 @@ async def global_exception_handler(request: Request, exc: Exception):
         content={
             "success": False,
             "error": "Internal Server Error",
-            "detail": str(exc)
+            "detail": "An unexpected internal error occurred." if is_production else str(exc),
+            "request_id": str(uuid.uuid4()),
         },
     )
 
@@ -149,6 +150,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type", "Accept", "Origin", "X-Requested-With"],
+    expose_headers=["Content-Disposition"],
 )
 
 
@@ -180,6 +182,9 @@ def readiness_check(db: Any = Depends(get_db)):
     try:
         db.execute(text("SELECT 1"))
     except Exception as e:
+        env_now = os.getenv("ENVIRONMENT", "development").lower()
+        is_secure_env = env_now in ("production", "prod", "staging")
+        logging.getLogger(__name__).warning("Readiness database check failed (%s): %s", env_now, type(e).__name__)
         return JSONResponse(
             status_code=503,
             content={
@@ -187,7 +192,7 @@ def readiness_check(db: Any = Depends(get_db)):
                 "status": "unhealthy",
                 "service": "backend",
                 "version": "0.1.0",
-                "database": f"unhealthy: {str(e)}"
+                "database": "unhealthy" if is_secure_env else f"unhealthy: {str(e)}"
             }
         )
 
@@ -203,11 +208,30 @@ def readiness_check(db: Any = Depends(get_db)):
         request_id=str(uuid.uuid4())
     )
 
-from fastapi import WebSocket, WebSocketDisconnect
+from fastapi import WebSocket, WebSocketDisconnect, Query
 from .core.websocket import ws_manager
+from .core.security import SecurityService
 
 @app.websocket("/ws/dashboard")
-async def websocket_endpoint(websocket: WebSocket, user_id: str = "guest"):
+async def websocket_endpoint(
+    websocket: WebSocket,
+    token: Optional[str] = Query(default=None),
+):
+    auth_header = websocket.headers.get("authorization", "")
+    raw_token = token or (auth_header[7:].strip() if auth_header.lower().startswith("bearer ") else None)
+    if not raw_token:
+        await websocket.close(code=1008)
+        return
+    try:
+        payload = SecurityService().verify_token(raw_token, token_type="access")
+        user_id = str(payload.get("sub") or "")
+        if not user_id:
+            await websocket.close(code=1008)
+            return
+    except Exception:
+        await websocket.close(code=1008)
+        return
+
     await ws_manager.connect(websocket, user_id)
     try:
         while True:

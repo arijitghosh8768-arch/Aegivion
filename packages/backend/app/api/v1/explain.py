@@ -7,7 +7,7 @@ import uuid
 import json
 
 from app.database import get_db
-from security.models.finding import Finding
+from app.models.finding import Finding
 from app.models.cloud import CloudAsset
 from ai.services.prompt_builder import PromptBuilder, PromptContext
 from ai.services.llm_provider import get_llm_provider
@@ -65,12 +65,12 @@ from app.core.metrics import api_requests_total, ai_requests_total, api_request_
 
 logger = structlog.get_logger(__name__)
 
-@router.post("/explain/{finding_id}")
+@router.post("/explain/{finding_id}", dependencies=[Depends(require_permission("use_ai_assistant"))])
 @limiter.limit("10/minute")
 async def explain_finding(
-    request_obj: Request,
+    request: Request,
     finding_id: str,
-    request: ExplainRequest,
+    payload: ExplainRequest,
     db: Session = Depends(get_db),
     current_user: Any = Depends(get_current_user)
 ):
@@ -81,36 +81,33 @@ async def explain_finding(
     ai_requests_total.inc()
     
     logger.info("processing_explain_request", user_id=getattr(current_user, 'id', 'unknown'), finding_id=finding_id)
-    
+
     from app.models.organization import Organization
-    user_org_id = current_user.get("organization_id") if isinstance(current_user, dict) else getattr(current_user, "organization_id", None)
-    if user_org_id:
-        try:
-            org_obj = db.query(Organization).filter(Organization.id == uuid.UUID(str(user_org_id))).first()
-            if org_obj and org_obj.settings and not org_obj.settings.get("ai_features_enabled", True):
-                raise HTTPException(status_code=403, detail="AI features are not enabled for your organization")
-        except ValueError:
-            pass
-    
-    # 1. Fetch finding & asset from database (Strict fail-fast: NO mock fallbacks)
+    from app.core.tenant import get_current_organization
+    from app.repositories import AssetRepository
+
+    user_org_id = get_current_organization(current_user, db)
+    org_uuid = uuid.UUID(str(user_org_id))
+    org_obj = db.query(Organization).filter(Organization.id == org_uuid).first()
+    if org_obj and org_obj.settings and not org_obj.settings.get("ai_features_enabled", True):
+        raise HTTPException(status_code=403, detail="AI features are not enabled for your organization")
+
+    # 1. Fetch finding & asset from database (Strict tenant-isolated fail-fast: NO mock fallbacks)
     finding_obj = None
     try:
         uuid_id = uuid.UUID(finding_id)
-        finding_obj = db.query(Finding).filter(Finding.id == uuid_id).first()
-    except Exception:
+        finding_obj = (
+            db.query(Finding)
+            .filter(Finding.id == uuid_id, Finding.organization_id == org_uuid)
+            .first()
+        )
+    except ValueError:
         finding_obj = None
 
     if not finding_obj:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Finding '{finding_id}' not found."
-        )
-
-    # Tenant Isolation Check
-    if user_org_id and str(finding_obj.organization_id) != str(user_org_id):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Access forbidden: finding does not belong to your organization."
         )
 
     # Map DB model fields to dict for PromptBuilder
@@ -127,8 +124,9 @@ async def explain_finding(
         "mitre_tactic": getattr(finding_obj, 'mitre_tactic', None)
     }
 
-    # Load asset
-    asset_db = db.query(CloudAsset).filter(CloudAsset.resource_id == finding_obj.resource_id).first()
+    # Load tenant-scoped asset
+    org_assets = AssetRepository(db).get_by_organization(user_org_id)
+    asset_db = next((a for a in org_assets if a.resource_id == finding_obj.resource_id), None)
     if asset_db:
         asset = {
             "asset_id": asset_db.resource_id,
@@ -332,30 +330,35 @@ async def remediate_finding(
     current_user: Any = Depends(get_current_user)
 ):
     """Generate structured remediation plan for a finding"""
+    from app.core.tenant import get_current_organization
+
+    user_org_id = get_current_organization(current_user, db)
+    org_uuid = uuid.UUID(str(user_org_id))
+
     finding_obj = None
-    
     try:
         uuid_id = uuid.UUID(finding_id)
-        finding_obj = db.query(Finding).filter(Finding.id == uuid_id).first()
-    except Exception:
-        pass
-        
-    if finding_obj:
-        finding = {
-            "finding_id": str(finding_obj.id),
-            "title": finding_obj.title,
-            "description": finding_obj.description,
-            "severity": finding_obj.severity.value if hasattr(finding_obj.severity, 'value') else str(finding_obj.severity),
-            "rule_id": finding_obj.rule_id,
-            "evidence": finding_obj.evidence or {},
-            "mitre_technique": getattr(finding_obj, 'mitre_technique', None),
-            "mitre_tactic": getattr(finding_obj, 'mitre_tactic', None)
-        }
-    else:
-        mocks = get_mock_finding_and_asset(finding_id)
-        if not mocks:
-            raise HTTPException(status_code=404, detail=f"Finding {finding_id} not found in DB or mocks")
-        finding, _ = mocks
+        finding_obj = (
+            db.query(Finding)
+            .filter(Finding.id == uuid_id, Finding.organization_id == org_uuid)
+            .first()
+        )
+    except ValueError:
+        finding_obj = None
+
+    if not finding_obj:
+        raise HTTPException(status_code=404, detail=f"Finding '{finding_id}' not found.")
+
+    finding = {
+        "finding_id": str(finding_obj.id),
+        "title": finding_obj.title,
+        "description": finding_obj.description,
+        "severity": finding_obj.severity.value if hasattr(finding_obj.severity, 'value') else str(finding_obj.severity),
+        "rule_id": finding_obj.rule_id,
+        "evidence": finding_obj.evidence or {},
+        "mitre_technique": getattr(finding_obj, 'mitre_technique', None),
+        "mitre_tactic": getattr(finding_obj, 'mitre_tactic', None)
+    }
 
     provider = get_llm_provider()
     prompt_builder = PromptBuilder()
@@ -374,38 +377,38 @@ async def security_brief(
     current_user: Any = Depends(get_current_user)
 ):
     """Generate account-level AI security brief"""
-    # Try fetching real data first
+    from app.core.tenant import get_current_organization
+    from app.repositories import AssetRepository, FindingRepository
+
+    user_org_id = get_current_organization(current_user, db)
     real_findings = []
     real_assets = []
-    
-    try:
-        real_findings_db = db.query(Finding).all()
-        for f_db in real_findings_db:
-            real_findings.append({
-                "finding_id": str(f_db.id),
-                "title": f_db.title,
-                "description": f_db.description,
-                "severity": f_db.severity.value if hasattr(f_db.severity, 'value') else str(f_db.severity),
-                "status": f_db.status.value if hasattr(f_db.status, 'value') else str(f_db.status),
-                "resource_id": f_db.resource_id,
-                "cloud_provider": f_db.cloud_provider,
-                "resource_type": f_db.resource_type,
-                "rule_id": f_db.rule_id,
-                "evidence": f_db.evidence or {}
-            })
-            
-        real_assets_db = db.query(CloudAsset).all()
-        for a_db in real_assets_db:
-            real_assets.append({
-                "asset_id": a_db.resource_id,
-                "provider": a_db.provider.value if hasattr(a_db.provider, 'value') else str(a_db.provider),
-                "type": a_db.type,
-                "region": a_db.region,
-                "name": a_db.name,
-                "configuration": a_db.metadata_json or {}
-            })
-    except Exception:
-        pass
+
+    real_findings_db = FindingRepository(db).get_by_organization(user_org_id)
+    for f_db in real_findings_db:
+        real_findings.append({
+            "finding_id": str(f_db.id),
+            "title": f_db.title,
+            "description": f_db.description,
+            "severity": f_db.severity.value if hasattr(f_db.severity, 'value') else str(f_db.severity),
+            "status": f_db.status.value if hasattr(f_db.status, 'value') else str(f_db.status),
+            "resource_id": f_db.resource_id,
+            "cloud_provider": f_db.cloud_provider,
+            "resource_type": f_db.resource_type,
+            "rule_id": f_db.rule_id,
+            "evidence": f_db.evidence or {}
+        })
+
+    real_assets_db = AssetRepository(db).get_by_organization(user_org_id)
+    for a_db in real_assets_db:
+        real_assets.append({
+            "asset_id": a_db.resource_id,
+            "provider": a_db.provider.value if hasattr(a_db.provider, 'value') else str(a_db.provider),
+            "type": a_db.type,
+            "region": a_db.region,
+            "name": a_db.name,
+            "configuration": a_db.metadata_json or {}
+        })
         
     # If no data found, fall back to mock datasets to show dynamic MVP features
     if not real_findings:

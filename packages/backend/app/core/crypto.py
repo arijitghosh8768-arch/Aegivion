@@ -1,8 +1,19 @@
 import base64
 import hashlib
+import logging
 from typing import Optional
 from cryptography.fernet import Fernet, InvalidToken
 from app.core.config import settings
+
+logger = logging.getLogger(__name__)
+
+
+class CredentialDecryptionError(ValueError):
+    """Raised when an encrypted credential token cannot be decrypted with the configured key."""
+
+
+def _looks_encrypted(value: str) -> bool:
+    return value.startswith("gAAAAAB") or value.startswith("enc:v")
 
 def _get_fernet() -> Fernet:
     """Retrieve or derive the Fernet cipher instance."""
@@ -33,17 +44,24 @@ def encrypt_field(plaintext: Optional[str]) -> Optional[str]:
 def decrypt_field(ciphertext: Optional[str]) -> Optional[str]:
     """
     Decrypt a Fernet token.
-    Gracefully returns original value if decryption fails (e.g., existing legacy plaintext).
+    - Returns None/empty string unchanged.
+    - Raises CredentialDecryptionError if an encrypted-looking token cannot be decrypted.
+    - Preserves non-encrypted legacy plaintext values.
     """
     if ciphertext is None:
         return None
     if not isinstance(ciphertext, str):
         ciphertext = str(ciphertext)
+    if ciphertext == "":
+        return ""
+
+    if not _looks_encrypted(ciphertext):
+        return ciphertext
 
     try:
         cipher = _get_fernet()
         return cipher.decrypt(ciphertext.encode("utf-8")).decode("utf-8")
-    except (InvalidToken, Exception):
-        # Graceful fallback: value was already plaintext before migration
-        return ciphertext
+    except (InvalidToken, Exception) as exc:
+        logger.error("Credential decryption failed (%s)", type(exc).__name__)
+        raise CredentialDecryptionError("Unable to decrypt stored credential.") from exc
 

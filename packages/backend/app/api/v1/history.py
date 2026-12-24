@@ -7,13 +7,13 @@ from app.core.tenant import get_current_organization
 from app.api.deps import require_permission
 from app.models.history import AssetSnapshot, SecurityRiskSnapshot, FindingSuppression, SecurityChange, SyncQuality, EvaluationResult
 from app.models.cloud import CloudAsset
-from security.models.finding import Finding
+from app.models.finding import Finding
 from datetime import datetime, timedelta
 import uuid
 
 router = APIRouter()
 
-@router.get("/{asset_id}/history")
+@router.get("/{asset_id}/history", dependencies=[Depends(require_permission("view_assets"))])
 def get_asset_history(
     asset_id: str,
     db: Session = Depends(get_db),
@@ -21,60 +21,18 @@ def get_asset_history(
 ):
     """Retrieve configuration snapshots and version history for a given asset ID"""
     user_org_id = get_current_organization(current_user, db)
+    org_filter = _org_filter_value(user_org_id)
     snapshots = db.query(AssetSnapshot).filter(
         AssetSnapshot.asset_id == asset_id,
-        AssetSnapshot.organization_id == user_org_id
+        AssetSnapshot.organization_id == org_filter
     ).all()
-    
-    if not snapshots:
-        # Define baseline configs
-        config_v1 = {
-            "public_access": False,
-            "security_groups": ["sg-internal-only"],
-            "ingress_rules": [{"protocol": "tcp", "port": 22, "source": "10.0.0.0/8"}]
-        }
-        
-        config_v2 = {
-            "public_access": True,
-            "security_groups": ["sg-exposed-public"],
-            "ingress_rules": [{"protocol": "tcp", "port": 22, "source": "0.0.0.0/0"}]
-        }
-        
-        mock_snapshots = [
-            AssetSnapshot(
-                organization_id=user_org_id,
-                cloud_account_id="acc-default",
-                asset_id=asset_id,
-                version_number=1,
-                configuration=config_v1,
-                scan_id="SCAN-028",
-                created_at=datetime.utcnow() - timedelta(days=2)
-            ),
-            AssetSnapshot(
-                organization_id=user_org_id,
-                cloud_account_id="acc-default",
-                asset_id=asset_id,
-                version_number=2,
-                configuration=config_v2,
-                scan_id="SCAN-029",
-                created_at=datetime.utcnow() - timedelta(minutes=15)
-            )
-        ]
-        
-        for ms in mock_snapshots:
-            db.add(ms)
-        db.commit()
-        snapshots = db.query(AssetSnapshot).filter(
-            AssetSnapshot.asset_id == asset_id,
-            AssetSnapshot.organization_id == user_org_id
-        ).all()
-        
+
     return {
         "asset_id": asset_id,
         "versions": [s.dict() for s in snapshots]
     }
 
-@router.get("/{asset_id}/diff")
+@router.get("/{asset_id}/diff", dependencies=[Depends(require_permission("view_assets"))])
 def get_asset_diff(
     asset_id: str,
     from_version: int = Query(default=1),
@@ -84,17 +42,18 @@ def get_asset_diff(
 ):
     """Compare two configuration snapshots created on Day 29 (M1 Diff Engine)"""
     user_org_id = get_current_organization(current_user, db)
-    
+    org_filter = _org_filter_value(user_org_id)
+
     snap_from = db.query(AssetSnapshot).filter(
         AssetSnapshot.asset_id == asset_id,
         AssetSnapshot.version_number == from_version,
-        AssetSnapshot.organization_id == user_org_id
+        AssetSnapshot.organization_id == org_filter
     ).first()
-    
+
     snap_to = db.query(AssetSnapshot).filter(
         AssetSnapshot.asset_id == asset_id,
         AssetSnapshot.version_number == to_version,
-        AssetSnapshot.organization_id == user_org_id
+        AssetSnapshot.organization_id == org_filter
     ).first()
     
     if not snap_from or not snap_to:
@@ -151,22 +110,6 @@ def get_asset_diff(
                 "security_category": "SYSTEM"
             })
             
-    # Log drift events inside database for audit timelines
-    for change in changes:
-        if change["security_relevance"] == "HIGH":
-            db_change = SecurityChange(
-                organization_id=user_org_id,
-                asset_id=asset_id,
-                change_type=change["change_type"],
-                field=change["field"],
-                old_value=str(change["old_value"]),
-                new_value=str(change["new_value"]),
-                security_relevance=change["security_relevance"],
-                security_category=change["security_category"]
-            )
-            db.add(db_change)
-    db.commit()
-            
     return {
         "asset_id": asset_id,
         "from_version": from_version,
@@ -184,26 +127,38 @@ def suppress_finding(
 ):
     """Audit-trail log to suppress active finding temporarily (M2 Exception logic)"""
     user_org_id = get_current_organization(current_user, db)
-    
-    finding = db.query(Finding).filter(Finding.id == finding_id).first()
+    org_uuid = uuid.UUID(str(user_org_id))
+
+    try:
+        finding_uuid = uuid.UUID(str(finding_id))
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid finding ID format")
+
+    finding = (
+        db.query(Finding)
+        .filter(Finding.id == finding_uuid, Finding.organization_id == org_uuid)
+        .first()
+    )
     if not finding:
-        finding = Finding(
-            id=finding_id,
-            title="Console-enabled IAM User Without MFA",
-            description="Exposed console user without MFA policy rule validation.",
-            severity="high",
-            status="open",
-            resource_id="iam:user:security-admin-01",
-            organization_id=user_org_id
-        )
-        db.add(finding)
-        db.commit()
+        raise HTTPException(status_code=404, detail="Finding not found or not authorized")
+
+    raw_uid = (
+        current_user.get("user_id") or current_user.get("id") or current_user.get("sub")
+        if isinstance(current_user, dict)
+        else getattr(current_user, "id", None)
+    )
+    created_by_uuid = None
+    if raw_uid:
+        try:
+            created_by_uuid = uuid.UUID(str(raw_uid))
+        except ValueError:
+            created_by_uuid = None
 
     suppression = FindingSuppression(
-        organization_id=user_org_id,
-        finding_id=finding_id,
+        organization_id=org_uuid,
+        finding_id=finding_uuid,
         reason=reason,
-        created_by=getattr(current_user, 'email', 'analyst-example'),
+        created_by=created_by_uuid,
         approved_by="security_admin",
         expires_at=datetime.utcnow() + timedelta(days=days),
         status="ACTIVE"
@@ -213,47 +168,31 @@ def suppress_finding(
     db.commit()
     return suppression.dict()
 
-@router.get("/risk-telemetry/dataset")
+def _org_filter_value(user_org_id: Any):
+    try:
+        return uuid.UUID(str(user_org_id))
+    except ValueError:
+        return user_org_id
+
+
+@router.get("/risk-telemetry/dataset", dependencies=[Depends(require_permission("view_findings"))])
 def get_historical_risk_dataset(
     days: int = Query(default=7),
     db: Session = Depends(get_db),
     current_user: Any = Depends(get_current_user)
 ):
-    """Fetch chronological security risk metrics with synthetic fallback dataset"""
+    """Fetch chronological security risk metrics scoped to the organization."""
     user_org_id = get_current_organization(current_user, db)
-    dataset = db.query(SecurityRiskSnapshot).filter(
-        SecurityRiskSnapshot.organization_id == user_org_id
-    ).all()
-    
-    if not dataset:
-        mock_data = []
-        for i in range(days):
-            date_val = datetime.utcnow() - timedelta(days=days - 1 - i)
-            mock_data.append(SecurityRiskSnapshot(
-                organization_id=user_org_id,
-                cloud_account_id="acc-default",
-                scan_id=f"SCAN-0{20 + i}",
-                timestamp=date_val,
-                asset_count=200 + (i * 10),
-                finding_count=10 + (i * 3),
-                critical_findings=1 if i < 3 else 2,
-                high_findings=3 + i,
-                medium_findings=5 + (i * 2),
-                low_findings=10 + (i * 3),
-                open_incidents=1 if i < 4 else 2,
-                compliance_pass_rate=80 - (i * 2),
-                overall_risk=45 + (i * 5)
-            ))
-        for md in mock_data:
-            db.add(md)
-        db.commit()
-        dataset = db.query(SecurityRiskSnapshot).filter(
-            SecurityRiskSnapshot.organization_id == user_org_id
-        ).all()
-        
+    org_filter = _org_filter_value(user_org_id)
+    dataset = (
+        db.query(SecurityRiskSnapshot)
+        .filter(SecurityRiskSnapshot.organization_id == org_filter)
+        .all()
+    )
+    dataset = sorted(dataset, key=lambda d: getattr(d, "timestamp", None) or datetime.min)
     return {"data": [d.dict() for d in dataset]}
 
-@router.get("/risk-telemetry/trend")
+@router.get("/risk-telemetry/trend", dependencies=[Depends(require_permission("view_findings"))])
 def get_risk_trend_analysis(
     db: Session = Depends(get_db),
     current_user: Any = Depends(get_current_user)
@@ -297,7 +236,7 @@ def get_risk_trend_analysis(
         }
     }
 
-@router.get("/risk-telemetry/forecast")
+@router.get("/risk-telemetry/forecast", dependencies=[Depends(require_permission("view_findings"))])
 def get_baseline_risk_forecast(
     db: Session = Depends(get_db),
     current_user: Any = Depends(get_current_user)
@@ -336,7 +275,7 @@ def get_baseline_risk_forecast(
         ]
     }
 
-@router.get("/risk-telemetry/drift")
+@router.get("/risk-telemetry/drift", dependencies=[Depends(require_permission("view_findings"))])
 def get_security_posture_drift(
     db: Session = Depends(get_db),
     current_user: Any = Depends(get_current_user)
@@ -399,34 +338,22 @@ def get_security_posture_drift(
         "signals": signals
     }
 
-@router.get("/syncs/quality")
+@router.get("/syncs/quality", dependencies=[Depends(require_permission("view_assets"))])
 def get_sync_quality(
     db: Session = Depends(get_db),
     current_user: Any = Depends(get_current_user)
 ):
-    """Retrieve database data quality collectors freshness and sync coverage metrics (M1 Sync Quality API)"""
+    """Retrieve organization-scoped sync quality metrics."""
     user_org_id = get_current_organization(current_user, db)
-    sync = db.query(SyncQuality).filter(SyncQuality.organization_id == user_org_id).first()
-    
+    org_filter = _org_filter_value(user_org_id)
+    sync = db.query(SyncQuality).filter(SyncQuality.organization_id == org_filter).first()
+
     if not sync:
-        sync = SyncQuality(
-            organization_id=user_org_id,
-            sync_id="SYNC-033",
-            status="PARTIAL",
-            assets_discovered=247,
-            assets_normalized=241,
-            collection_errors=4,
-            unsupported_resources=2,
-            last_successful_sync=datetime.utcnow() - timedelta(minutes=10),
-            freshness="RECENT"
-        )
-        db.add(sync)
-        db.commit()
-        sync = db.query(SyncQuality).filter(SyncQuality.organization_id == user_org_id).first()
-        
+        return {"status": "NOT_AVAILABLE", "score": None}
+
     return sync.dict()
 
-@router.get("/compliance/forecast")
+@router.get("/compliance/forecast", dependencies=[Depends(require_permission("view_findings"))])
 def get_compliance_forecast(
     db: Session = Depends(get_db),
     current_user: Any = Depends(get_current_user)
@@ -463,84 +390,76 @@ def get_compliance_forecast(
         ]
     }
 
-@router.get("/evaluation/dataset")
+@router.get("/evaluation/dataset", dependencies=[Depends(require_permission("view_findings"))])
 def get_evaluation_dataset(
     db: Session = Depends(get_db),
     current_user: Any = Depends(get_current_user)
 ):
-    """Retrieve benchmark quality metrics comparative evaluation datasets (M2 Confusion Matrix)"""
+    """Retrieve organization-scoped benchmark evaluation datasets."""
     user_org_id = get_current_organization(current_user, db)
-    eval_res = db.query(EvaluationResult).filter(EvaluationResult.organization_id == user_org_id).first()
-    
+    org_filter = _org_filter_value(user_org_id)
+    eval_res = db.query(EvaluationResult).filter(EvaluationResult.organization_id == org_filter).first()
+
     if not eval_res:
-        # Create standard synthetic baseline comparison results representing true/false positives
-        eval_res = EvaluationResult(
-            organization_id=user_org_id,
-            evaluation_id="EVAL-034",
-            system="Aegivion Contextual v2",
-            dataset_version="v1.0",
-            true_positive=42,
-            false_positive=6,
-            false_negative=4,
-            true_negative=48,
-            precision=0.875,
-            recall=0.913,
-            false_positive_rate=0.111
-        )
-        db.add(eval_res)
-        db.commit()
-        eval_res = db.query(EvaluationResult).filter(EvaluationResult.organization_id == user_org_id).first()
-        
-    return {
-        "evaluation": eval_res.dict(),
-        "baseline_scanner": {
-            "system": "Standard Pattern Scanner",
-            "true_positive": 38,
-            "false_positive": 34,
-            "false_negative": 8,
-            "true_negative": 20,
-            "precision": 0.527,
-            "recall": 0.826,
-            "false_positive_rate": 0.629
+        return {
+            "status": "NOT_AVAILABLE",
+            "evaluation": None,
+            "baseline_scanner": None,
         }
+
+    return {
+        "status": "COMPLETED",
+        "evaluation": eval_res.dict(),
+        "baseline_scanner": None,
     }
 
-@router.get("/predictive-reasoning/summary")
+@router.get("/predictive-reasoning/summary", dependencies=[Depends(require_permission("view_findings"))])
 def get_ai_predictive_reasoning(
     db: Session = Depends(get_db),
     current_user: Any = Depends(get_current_user)
 ):
-    """Integrate compliance forecasts and risk posture trends into structured AI reasoning insights (M3 AI reasoning integration)"""
+    """Integrate compliance forecasts and risk posture trends into structured reasoning insights."""
     user_org_id = get_current_organization(current_user, db)
-    
-    # Fetch current metrics
+
     data = get_historical_risk_dataset(7, db, current_user)["data"]
+    if not data:
+        return {
+            "status": "INSUFFICIENT_DATA",
+            "executive_summary": "Insufficient historical risk snapshots to evaluate posture trend.",
+            "observed_facts": [],
+            "inferences": [],
+            "unknowns": [
+                "Historical telemetry snapshots have not been recorded for this organization yet."
+            ],
+            "recommendations": [],
+            "limitations": [
+                "Aegivion offers posture risk analytics based on recorded telemetry and does not predict specific active cyberattacks."
+            ],
+        }
+
     latest_snapshot = data[-1]
-    
-    # Observe and separate facts vs inference vs unknown
+
     observed_facts = [
-        "AWS collection sync coverage is currently at 97.6%.",
-        f"Detected {latest_snapshot.get('finding_count', 24)} active cloud infrastructure findings.",
-        f"Security posture risk score registered at {latest_snapshot.get('overall_risk', 75)}/100."
+        f"Recorded {latest_snapshot.get('finding_count', 0)} active cloud infrastructure findings.",
+        f"Security posture risk score registered at {latest_snapshot.get('overall_risk', 0)}/100.",
     ]
-    
+
     inferences = [
-        "Predictive posture risk trend forecast shows security risk is expected to remain elevated over the next 7 days.",
-        "Deteriorating CIS compliance score trends suggest configuration drift is degrading the target posture."
+        "Predictive posture risk trend projections are derived from recorded historical risk snapshots.",
     ]
-    
+
     unknowns = [
         "No evidence of active exploit attempts or telemetry proving malicious threat actor activity has been observed."
     ]
-    
+
     return {
         "status": "COMPLETED",
-        "executive_summary": "Aegivion Security Posture is currently DEGRADING. Posture risk is projected to increase while compliance trends decline.",
+        "executive_summary": f"Latest recorded security posture risk score is {latest_snapshot.get('overall_risk', 0)}/100 across {latest_snapshot.get('asset_count', 0)} assets.",
         "observed_facts": observed_facts,
         "inferences": inferences,
         "unknowns": unknowns,
         "recommendations": [
-            "Prioritize open P1 internet exposure findings on critical production systems.",
+            "Prioritize open critical and high findings on internet-exposed systems.",
             "Verify IAM admin role assignment configurations to break high-risk attack paths."
         ],
         "limitations": [
