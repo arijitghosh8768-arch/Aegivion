@@ -18,7 +18,7 @@ from dotenv import load_dotenv, dotenv_values
 load_dotenv(os.path.join(os.path.dirname(__file__), "..", "..", ".env"))
 test_env = dotenv_values(os.path.join(os.path.dirname(__file__), "..", "..", ".env.test"))
 
-PG_URL = os.getenv("TEST_DATABASE_URL") or test_env.get("TEST_DATABASE_URL") or os.getenv("DATABASE_URL")
+PG_URL = os.getenv("PRIVILEGED_DATABASE_URL") or os.getenv("TEST_DATABASE_URL") or test_env.get("TEST_DATABASE_URL") or os.getenv("DATABASE_URL")
 if PG_URL and PG_URL.startswith("postgresql://"):
     PG_URL = PG_URL.replace("postgresql://", "postgresql+psycopg2://", 1)
 
@@ -41,9 +41,15 @@ def pg_session():
 
     Session = sessionmaker(bind=engine)
     session = Session()
-    yield session
-    session.rollback()
-    session.close()
+    session.expire_on_commit = False
+    from app.database.session import set_system_rls_bypass
+    set_system_rls_bypass(session, True)
+    try:
+        yield session
+    finally:
+        set_system_rls_bypass(session, False)
+        session.rollback()
+        session.close()
 
 def test_organization_crud(pg_session):
     slug = f"org-{uuid.uuid4().hex[:8]}"

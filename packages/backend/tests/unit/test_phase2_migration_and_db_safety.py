@@ -59,10 +59,10 @@ def test_validate_isolated_test_database_url_blocks_supabase_and_prod():
         validate_isolated_test_database_url("postgresql://user:pass@mydb.abc.us-east-1.rds.amazonaws.com:5432/db")
 
 
-def test_alembic_revision_chain_is_linear_through_b0017():
+def test_alembic_revision_chain_is_linear_through_b0018():
     versions_dir = Path(__file__).resolve().parents[2] / "alembic" / "versions"
     files = sorted(versions_dir.glob("*.py"))
-    assert len(files) == 21
+    assert len(files) == 22
 
     revs = {}
     downs = {}
@@ -81,9 +81,9 @@ def test_alembic_revision_chain_is_linear_through_b0017():
     assert roots == ["810b4615d5cd"]
 
     heads = set(revs.keys()) - {d for d in downs.values() if d is not None}
-    assert heads == {"b0017_grant_bypass_privileges"}
+    assert heads == {"b0018_unique_heartbeat_org"}
 
-    cur = "b0017_grant_bypass_privileges"
+    cur = "b0018_unique_heartbeat_org"
     seen = []
     while cur is not None:
         seen.append(cur)

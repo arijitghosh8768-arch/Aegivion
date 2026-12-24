@@ -63,6 +63,7 @@ def two_org_clients():
             pytest.skip("PRIVILEGED_DATABASE_URL not configured for PostgreSQL privileged fixture setup")
     else:
         db = PrivilegedSessionLocal()
+    db.expire_on_commit = False
     set_system_rls_bypass(db, True)
     client_a, org_a = _create_org_client(db, "a")
     client_b, org_b = _create_org_client(db, "b")
@@ -123,11 +124,17 @@ def test_external_id_stable_across_modal_reopen_and_org_isolation(two_org_client
     assert ext_a1 != ext_b1
 
     # Verify encrypted persistence in PostgreSQL
-    db.expire_all()
-    pending = db.query(CloudAccountV2).filter(
-        CloudAccountV2.organization_id == org_a.id,
-        CloudAccountV2.connection_status == "pending",
-    ).first()
+    org_a_id = org_a.id
+    from app.database.session import set_session_tenant
+    set_session_tenant(db, org_a_id)
+    try:
+        db.expire_all()
+        pending = db.query(CloudAccountV2).filter(
+            CloudAccountV2.organization_id == org_a_id,
+            CloudAccountV2.connection_status == "pending",
+        ).first()
+    finally:
+        set_session_tenant(db, None)
     assert pending is not None
     assert pending.external_id == ext_a1
 
