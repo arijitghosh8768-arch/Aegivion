@@ -102,7 +102,12 @@ def test_remediation_approval_workflow_success(org_and_user):
     # Override dependencies
     app.dependency_overrides[get_current_user] = lambda: admin
     app.dependency_overrides[get_current_organization] = lambda: org_id
-    app.dependency_overrides[get_db] = lambda: db
+    def _override_get_db():
+        from app.database.session import set_session_tenant
+        set_session_tenant(db, org_id)
+        yield db
+
+    app.dependency_overrides[get_db] = _override_get_db
     client = TestClient(app)
 
     try:
@@ -112,9 +117,13 @@ def test_remediation_approval_workflow_success(org_and_user):
         assert data["status"] == "APPROVED"
 
         # Verify DB audit log created
-        audit = db.query(RemediationAuditLog).filter_by(plan_id=plan.id, action="PLAN_APPROVED").first()
+        from app.database.session import set_session_tenant
+        set_session_tenant(db, org_id)
+        audit = db.query(RemediationAuditLog).filter_by(organization_id=org_id, plan_id=plan.id, action="PLAN_APPROVED").first()
         assert audit is not None
     finally:
+        from app.database.session import set_session_tenant
+        set_session_tenant(db, None)
         app.dependency_overrides.clear()
 
 def test_remediation_approval_fails_when_expired(org_and_user):
@@ -154,7 +163,12 @@ def test_remediation_approval_fails_when_expired(org_and_user):
 
     app.dependency_overrides[get_current_user] = lambda: admin
     app.dependency_overrides[get_current_organization] = lambda: org_id
-    app.dependency_overrides[get_db] = lambda: db
+    def _override_get_db():
+        from app.database.session import set_session_tenant
+        set_session_tenant(db, org_id)
+        yield db
+
+    app.dependency_overrides[get_db] = _override_get_db
     client = TestClient(app)
 
     try:
@@ -203,7 +217,12 @@ def test_remediation_rejection_workflow(org_and_user):
 
     app.dependency_overrides[get_current_user] = lambda: admin
     app.dependency_overrides[get_current_organization] = lambda: org_id
-    app.dependency_overrides[get_db] = lambda: db
+    def _override_get_db():
+        from app.database.session import set_session_tenant
+        set_session_tenant(db, org_id)
+        yield db
+
+    app.dependency_overrides[get_db] = _override_get_db
     client = TestClient(app)
 
     try:
@@ -212,7 +231,11 @@ def test_remediation_rejection_workflow(org_and_user):
         data = res.json()
         assert data["status"] == "REJECTED"
 
-        audit = db.query(RemediationAuditLog).filter_by(plan_id=plan.id, action="PLAN_REJECTED").first()
+        from app.database.session import set_session_tenant
+        set_session_tenant(db, org_id)
+        audit = db.query(RemediationAuditLog).filter_by(organization_id=org_id, plan_id=plan.id, action="PLAN_REJECTED").first()
         assert audit is not None
     finally:
+        from app.database.session import set_session_tenant
+        set_session_tenant(db, None)
         app.dependency_overrides.clear()

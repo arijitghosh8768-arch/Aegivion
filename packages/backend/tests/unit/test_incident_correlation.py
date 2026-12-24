@@ -149,6 +149,10 @@ async def test_incident_correlation_and_idempotency():
         db.add(finding_sg)
         db.commit()
 
+        from app.database.session import set_session_tenant, set_system_rls_bypass
+        set_system_rls_bypass(db, False)
+        set_session_tenant(db, org_id)
+
         # 4. Instantiate ScanOrchestrator and run _correlate_incidents (FIRST RUN)
         orchestrator = ScanOrchestrator(cloud_account_id=str(account_id), organization_id=str(org_id))
         incidents_count = await orchestrator._correlate_incidents(assets)
@@ -196,4 +200,6 @@ async def test_incident_correlation_and_idempotency():
         except Exception:
             db.rollback()
         finally:
+            from app.database.session import set_session_tenant
+            set_session_tenant(db, None)
             _close_priv_db(db)

@@ -22,6 +22,25 @@ from security.engine.executor import RuleExecutor
 from security.pipeline.detection_pipeline import DetectionPipeline
 
 
+def _open_priv_db():
+    from app.database.session import PrivilegedSessionLocal, set_system_rls_bypass
+    if PrivilegedSessionLocal is None:
+        db = next(get_db())
+        if db.bind is not None and db.bind.dialect.name == "postgresql":
+            pytest.skip("PRIVILEGED_DATABASE_URL not configured for PostgreSQL privileged fixture setup")
+    else:
+        db = PrivilegedSessionLocal()
+    db.expire_on_commit = False
+    set_system_rls_bypass(db, True)
+    return db
+
+
+def _close_priv_db(db):
+    from app.database.session import set_system_rls_bypass
+    set_system_rls_bypass(db, False)
+    db.close()
+
+
 def _mock_ec2_session(security_groups):
     mock_ec2 = MagicMock()
     mock_paginator = MagicMock()
@@ -193,7 +212,7 @@ def test_legacy_securitygroup_alias_supported_in_sync_executor_and_compliance():
     assert "AWS-SG-001" in {f["rule_id"] for f in executor.execute(legacy_asset)}
 
     # Compliance sync recognizes persisted 'securitygroup' CloudAsset for CIS-5.2 and CIS-5.3
-    db = next(get_db())
+    db = _open_priv_db()
     org = Organization(name=f"SG Comp Org {uuid.uuid4().hex[:6]}", slug=f"sg-comp-{uuid.uuid4().hex[:6]}")
     db.add(org)
     db.flush()
@@ -247,7 +266,7 @@ def test_legacy_securitygroup_alias_supported_in_sync_executor_and_compliance():
             db.commit()
         except Exception:
             db.rollback()
-        db.close()
+        _close_priv_db(db)
 
 
 def test_sg_internet_exposed_propagates_for_public_ssh_and_false_for_private():
@@ -278,7 +297,7 @@ def test_sg_internet_exposed_propagates_for_public_ssh_and_false_for_private():
     assert norm_priv["internet_exposed"] is False
 
     # Verify DB persistence via AWSCloudSync._persist_assets
-    db = next(get_db())
+    db = _open_priv_db()
     org = Organization(name=f"SG Exp Org {uuid.uuid4().hex[:6]}", slug=f"sg-exp-{uuid.uuid4().hex[:6]}")
     db.add(org)
     db.flush()
@@ -319,7 +338,7 @@ def test_sg_internet_exposed_propagates_for_public_ssh_and_false_for_private():
             db.commit()
         except Exception:
             db.rollback()
-        db.close()
+        _close_priv_db(db)
 
 
 def test_get_findings_without_trailing_slash_returns_200_and_enforces_tenant_isolation():
@@ -327,7 +346,7 @@ def test_get_findings_without_trailing_slash_returns_200_and_enforces_tenant_iso
     anon = TestClient(app)
     assert anon.get("/api/v1/findings", follow_redirects=False).status_code == 401
 
-    db = next(get_db())
+    db = _open_priv_db()
     org_a = Organization(name=f"FindOrgA {uuid.uuid4().hex[:6]}", slug=f"fa-{uuid.uuid4().hex[:6]}")
     org_b = Organization(name=f"FindOrgB {uuid.uuid4().hex[:6]}", slug=f"fb-{uuid.uuid4().hex[:6]}")
     db.add_all([org_a, org_b])
@@ -410,4 +429,4 @@ def test_get_findings_without_trailing_slash_returns_200_and_enforces_tenant_iso
             db.commit()
         except Exception:
             db.rollback()
-        db.close()
+        _close_priv_db(db)

@@ -22,6 +22,7 @@ def test_setup():
             pytest.skip("PRIVILEGED_DATABASE_URL not configured for PostgreSQL privileged fixture setup")
     else:
         db = PrivilegedSessionLocal()
+    db.expire_on_commit = False
     set_system_rls_bypass(db, True)
     org_id = uuid.uuid4()
     org = Organization(id=org_id, name="Verify Rollback Org", slug=f"vr-org-{org_id.hex[:8]}")
@@ -250,7 +251,15 @@ def test_manual_rollback_endpoint(test_setup):
 
     app.dependency_overrides[get_current_user] = lambda: admin
     app.dependency_overrides[get_current_organization] = lambda: org_id
-    app.dependency_overrides[get_db] = lambda: db
+    def _override_get_db():
+        from app.database.session import set_session_tenant
+        set_session_tenant(db, org_id)
+        try:
+            yield db
+        finally:
+            set_session_tenant(db, None)
+
+    app.dependency_overrides[get_db] = _override_get_db
     client = TestClient(app)
 
     try:
