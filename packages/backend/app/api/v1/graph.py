@@ -1,28 +1,32 @@
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 from typing import Dict, Any, List, Optional
+import uuid
 from app.database import get_db
 from app.models.cloud import CloudAsset, AssetRelationship
+from app.repositories import AssetRepository
 from security.correlation.attack_graph import AttackGraphEngine
 from app.core.security import get_current_user
 from app.core.tenant import get_current_organization
+from app.api.deps import require_permission
 
 router = APIRouter()
 
-@router.get("/")
+@router.get("/", dependencies=[Depends(require_permission("view_findings"))])
 def get_attack_graph(
     db: Session = Depends(get_db),
     current_user: Any = Depends(get_current_user)
 ):
     """Retrieve security nodes, edges, and active potential paths with tenant isolation"""
-    user_org_id = get_current_organization(current_user, db)# 1. Fetch DB assets & relationships
-    assets = db.query(CloudAsset).all()
-    if user_org_id:
-        assets = [a for a in assets if str(getattr(a, 'organization_id', '')) == str(user_org_id)]
+    user_org_id = get_current_organization(current_user, db)
+    org_uuid = uuid.UUID(str(user_org_id))
 
-    relationships = db.query(AssetRelationship).all()
-    if user_org_id:
-        relationships = [r for r in relationships if str(getattr(r, 'organization_id', '')) == str(user_org_id)]
+    assets = AssetRepository(db).get_by_organization(user_org_id)
+    relationships = (
+        db.query(AssetRelationship)
+        .filter(AssetRelationship.organization_id == org_uuid)
+        .all()
+    )
 
     # Fallbacks if DB is empty
     if not assets:
@@ -126,7 +130,7 @@ def get_attack_graph(
         "paths": serialized_paths
     }
 
-@router.get("/paths")
+@router.get("/paths", dependencies=[Depends(require_permission("view_findings"))])
 def get_attack_paths(
     db: Session = Depends(get_db),
     current_user: Any = Depends(get_current_user)
@@ -135,7 +139,7 @@ def get_attack_paths(
     graph_data = get_attack_graph(db, current_user)
     return {"paths": graph_data.get("paths", [])}
 
-@router.post("/paths/{path_id}/explain")
+@router.post("/paths/{path_id}/explain", dependencies=[Depends(require_permission("use_ai_assistant"))])
 async def explain_attack_path(
     path_id: str,
     db: Session = Depends(get_db),
