@@ -31,7 +31,7 @@ export function ExecutionTable({ executions }: { executions: any[] }) {
             </div>
             <div className="text-right">
               <div className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">{exec.status}</div>
-              <div className="text-[10px] text-muted-foreground mt-0.5">{new Date(exec.created_at || Date.now()).toLocaleString()}</div>
+              <div className="text-[10px] text-muted-foreground mt-0.5">{exec.created_at ? new Date(exec.created_at).toLocaleString() : "—"}</div>
             </div>
           </div>
         ))}

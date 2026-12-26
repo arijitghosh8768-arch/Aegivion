@@ -16,10 +16,12 @@ import { invalidateAllCloudQueries } from "@/lib/query-invalidation";
 export default function ThreatsPage() {
   const queryClient = useQueryClient();
   const [expanded, setExpanded] = useState<string | null>(null);
+  const [watchMode, setWatchMode] = useState(false);
 
   const { data, isLoading, isError, error } = useQuery<{ findings: any[] }>({
     queryKey: ["findings"],
     queryFn: () => fetchApi("/v1/findings"),
+    refetchInterval: watchMode ? 10000 : false,
   });
 
   const alerts: Alert[] = (data?.findings || []).map((f) => {
@@ -85,7 +87,7 @@ export default function ThreatsPage() {
     updateMutation.mutate({ id, status: findingStatus });
   };
 
-  const mitreCoverage = useMemo(() => {
+  const mitreCoverage = (() => {
     const tacticCounts: Record<string, Set<string>> = {};
     alerts.forEach((a) => {
       if (a.tactic && a.tactic !== "Unknown Tactic" && a.techniqueId && a.techniqueId !== "N/A") {
@@ -100,7 +102,7 @@ export default function ThreatsPage() {
       techniques: techniquesSet.size,
       color: colors[idx % colors.length],
     })).sort((a, b) => b.techniques - a.techniques);
-  }, [alerts]);
+  })();
 
   return (
     <div>
@@ -108,10 +110,22 @@ export default function ThreatsPage() {
         title="Threats"
         description="Correlated alerts with evidence, MITRE ATT&CK mapping and containment actions."
       >
-        <Button variant="outline">
-          <Radar className="h-4 w-4" /> Watch mode
+        <Button
+          variant={watchMode ? "default" : "outline"}
+          onClick={() => setWatchMode((w) => !w)}
+        >
+          <Radar className={cn("h-4 w-4", watchMode && "animate-spin")} />
+          {watchMode ? "Watch mode: ON" : "Watch mode"}
         </Button>
-        <Button variant="gradient">
+        <Button
+          variant="gradient"
+          disabled={active === 0 || updateMutation.isPending}
+          onClick={() => {
+            alerts
+              .filter((a) => a.status === "active" || a.status === "investigating")
+              .forEach((a) => update(a.id, "contained"));
+          }}
+        >
           <Lock className="h-4 w-4" /> Contain all active
         </Button>
       </PageHeader>

@@ -25,18 +25,6 @@ export default function SuperAdminPage() {
   const [adminPassword, setAdminPassword] = useState("");
   const [selectedOrgId, setSelectedOrgId] = useState("");
 
-  useEffect(() => {
-    const isSuperAdmin = user?.role?.toLowerCase().replace(/\s/g, "") === "superadmin";
-    // Basic protection - if not superadmin, bounce them
-    if (user && !isSuperAdmin) {
-      router.push("/");
-    } else if (user) {
-      fetchOrgs();
-      fetchAdmins();
-    }
-  }, [user]);
-
-  
   const fetchAdmins = async () => {
     try {
       const res = await fetchApi<any>("/v1/admin/users");
@@ -49,7 +37,6 @@ export default function SuperAdminPage() {
   };
 
   const fetchOrgs = async () => {
-    setLoading(true);
     try {
       const res = await fetchApi<any>("/v1/admin/orgs");
       if (res) {
@@ -61,6 +48,30 @@ export default function SuperAdminPage() {
       setLoading(false);
     }
   };
+
+  useEffect(() => {
+    const isSuperAdmin = user?.role?.toLowerCase().replace(/\s/g, "") === "superadmin";
+    // Basic protection - if not superadmin, bounce them
+    if (user && !isSuperAdmin) {
+      router.push("/");
+    } else if (user) {
+      const init = async () => {
+        try {
+          const [orgsRes, adminsRes] = await Promise.all([
+            fetchApi<any>("/v1/admin/orgs"),
+            fetchApi<any>("/v1/admin/users"),
+          ]);
+          if (orgsRes) setOrgs(orgsRes.data || []);
+          if (adminsRes) setAdmins(adminsRes.data || []);
+        } catch (e) {
+          console.error(e);
+        } finally {
+          setLoading(false);
+        }
+      };
+      void init();
+    }
+  }, [user]);
 
   
   const handleDeleteOrg = async (id: string) => {
@@ -200,8 +211,8 @@ export default function SuperAdminPage() {
               <Label htmlFor="adminPassword">Initial Password</Label>
               <Input
                 id="adminPassword"
-                type="text"
-                placeholder="SuperSecret123!"
+                type="password"
+                placeholder="Minimum 8 characters"
                 value={adminPassword}
                 onChange={(e) => setAdminPassword(e.target.value)}
               />
@@ -241,7 +252,7 @@ export default function SuperAdminPage() {
                   <tr key={org.id} className="border-b last:border-0 hover:bg-muted/20">
                     <td className="px-6 py-4 font-mono text-xs">{org.id}</td>
                     <td className="px-6 py-4 font-medium">{org.name || "Unnamed Organization"}</td>
-                    <td className="px-6 py-4 text-muted-foreground">{new Date(org.created_at || Date.now()).toLocaleDateString()}</td>
+                    <td className="px-6 py-4 text-muted-foreground">{org.created_at ? new Date(org.created_at).toLocaleDateString() : "—"}</td>
                     <td className="px-6 py-4 text-right">
                       <Button variant="ghost" size="sm" className="text-destructive hover:text-destructive hover:bg-destructive/10" onClick={() => handleDeleteOrg(org.id)}>
                         <Trash2 className="h-4 w-4" />

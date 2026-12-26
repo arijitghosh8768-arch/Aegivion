@@ -103,7 +103,17 @@ export default function BillingPage() {
   };
 
   useEffect(() => {
-    loadUsage();
+    const init = async () => {
+      try {
+        const res = await fetchApi<UsageData>("/v1/billing/usage");
+        setData(res);
+      } catch (err: any) {
+        console.error("Failed to load billing usage", err);
+      } finally {
+        setLoading(false);
+      }
+    };
+    void init();
   }, []);
 
   const handleUpgrade = async (tier: string) => {

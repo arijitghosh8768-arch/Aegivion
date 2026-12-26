@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useState, useEffect } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { motion } from "framer-motion";
 import { Search, X, ShieldAlert, Globe2, ChevronLeft, ChevronRight, Boxes } from "lucide-react";
@@ -30,6 +31,27 @@ import type { Asset, ProviderId } from "@/lib/types";
 
 const PAGE = 8;
 
+function isAssetPubliclyExposed(a: any): boolean {
+  if (a?.internet_exposed === true || a?.metadata_json?.internet_exposed === true) {
+    return true;
+  }
+  const exposedServices = Array.isArray(a?.metadata_json?.exposed_services)
+    ? a.metadata_json.exposed_services
+    : [];
+  if (exposedServices.length > 0) {
+    return true;
+  }
+  const ingressRules = Array.isArray(a?.metadata_json?.ingress_rules)
+    ? a.metadata_json.ingress_rules
+    : [];
+  return ingressRules.some(
+    (r: any) =>
+      r?.is_public === true ||
+      r?.source_value === "0.0.0.0/0" ||
+      r?.source_value === "::/0"
+  );
+}
+
 /**
  * Explainable asset risk score (0-100) derived from actual exposure,
  * exposed service severity, backend importance_score, and criticality.
@@ -39,7 +61,7 @@ function computeAssetRiskScore(a: any): number {
   const criticality = String(a.business_criticality || "").toUpperCase();
   let score = criticality === "HIGH" ? 75 : criticality === "MEDIUM" ? 45 : 15;
 
-  const isPublic = Boolean(a.internet_exposed === true || a.metadata_json?.internet_exposed === true);
+  const isPublic = isAssetPubliclyExposed(a);
   if (isPublic) {
     score += 45;
   }
@@ -47,11 +69,19 @@ function computeAssetRiskScore(a: any): number {
   const exposedServices = Array.isArray(a.metadata_json?.exposed_services)
     ? a.metadata_json.exposed_services
     : [];
-  if (exposedServices.some((s: any) => String(s?.severity || "").toLowerCase() === "critical")) {
+  const ingressRules = Array.isArray(a.metadata_json?.ingress_rules)
+    ? a.metadata_json.ingress_rules
+    : [];
+  const hasPublicSshOrRdp = ingressRules.some(
+    (r: any) =>
+      (r?.is_public === true || r?.source_value === "0.0.0.0/0" || r?.source_value === "::/0") &&
+      (r?.from_port === 22 || r?.from_port === 3389 || r?.protocol === "-1")
+  );
+  if (exposedServices.some((s: any) => String(s?.severity || "").toLowerCase() === "critical") || hasPublicSshOrRdp) {
     score += 20;
   } else if (exposedServices.some((s: any) => String(s?.severity || "").toLowerCase() === "high")) {
     score += 15;
-  } else if (exposedServices.length > 0) {
+  } else if (exposedServices.length > 0 || isPublic) {
     score += 10;
   }
 
@@ -65,20 +95,18 @@ function computeAssetRiskScore(a: any): number {
 export default function AssetsPage() {
   const router = useRouter();
   const [query, setQuery] = useState("");
-  const [provider, setProvider] = useState<string>("all");
-  const [type, setType] = useState<string>("all");
+  const [provider, setProvider] = useState<string>(() => {
+    if (typeof window === "undefined") return "all";
+    return new URLSearchParams(window.location.search).get("provider") || "all";
+  });
+  const [type, setType] = useState<string>(() => {
+    if (typeof window === "undefined") return "all";
+    return new URLSearchParams(window.location.search).get("type") || "all";
+  });
   const [risk, setRisk] = useState<string>("all");
-  const [exposedOnly] = useState(() => typeof window !== "undefined" && window.location.search.includes("filter=exposed"));
+  const [exposedOnly, setExposedOnly] = useState(() => typeof window !== "undefined" && window.location.search.includes("filter=exposed"));
   const [selected, setSelected] = useState<Asset | null>(null);
   const [page, setPage] = useState(0);
-
-  useEffect(() => {
-    const search = new URLSearchParams(window.location.search);
-    const p = search.get("provider");
-    const t = search.get("type");
-    if (p) setProvider(p);
-    if (t) setType(t);
-  }, []);
 
   const { data: rawData, isLoading, isError } = useQuery({
     queryKey: ["assets"],
@@ -95,8 +123,8 @@ export default function AssetsPage() {
       region: a.region || "unknown",
       account: a.account_id || a.cloud_account_id || a.account || "N/A",
       riskScore: computeAssetRiskScore(a),
-      critical: a.business_criticality === "HIGH" || a.environment === "PRODUCTION" || a.internet_exposed === true,
-      publicExposed: Boolean(a.internet_exposed === true || a.metadata_json?.internet_exposed === true),
+      critical: a.business_criticality === "HIGH" || a.environment === "PRODUCTION" || isAssetPubliclyExposed(a),
+      publicExposed: isAssetPubliclyExposed(a),
       tags: [a.environment, a.department, a.application].filter(Boolean) as string[],
       lastSeen: a.last_seen || a.updated_at || "Unknown",
       owner: a.owner || "Unknown",
@@ -139,11 +167,19 @@ export default function AssetsPage() {
         title="Assets"
         description={`Every discovered resource across your cloud estate — ${ASSETS.length.toLocaleString()} total.`}
       >
-        <Button variant="outline" onClick={() => setExposedOnlyView()}>
+        <Button
+          variant={exposedOnly ? "default" : "outline"}
+          onClick={() => {
+            setExposedOnly((v) => !v);
+            setPage(0);
+          }}
+        >
           <Globe2 className="h-4 w-4" /> Exposed only
         </Button>
-        <Button variant="gradient">
-          <Boxes className="h-4 w-4" /> Inventory report
+        <Button variant="gradient" asChild>
+          <Link href="/reports">
+            <Boxes className="h-4 w-4" /> Inventory report
+          </Link>
         </Button>
       </PageHeader>
 
@@ -225,6 +261,7 @@ export default function AssetsPage() {
               setProvider("all");
               setType("all");
               setRisk("all");
+              setExposedOnly(false);
               setPage(0);
             }}
             className="flex cursor-pointer items-center gap-1 rounded-lg px-2 py-1.5 text-[12px] font-semibold text-muted-foreground transition hover:text-foreground"
@@ -233,6 +270,18 @@ export default function AssetsPage() {
           </button>
         )}
       </div>
+
+      {isLoading && (
+        <div className="mb-4 rounded-2xl border border-border bg-card p-6 text-center text-sm text-muted-foreground">
+          Loading cloud assets…
+        </div>
+      )}
+
+      {isError && (
+        <div className="mb-4 rounded-2xl border border-destructive/30 bg-destructive/5 p-6 text-center text-sm text-destructive">
+          Failed to load assets. Please verify your connection and try again.
+        </div>
+      )}
 
       {/* table */}
       <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} className="overflow-hidden rounded-2xl border border-border bg-card shadow-soft">

@@ -27,29 +27,6 @@ export default function TeamPage() {
   const isSuperAdmin = cleanRole === "superadmin";
   const isAdmin = isSuperAdmin || cleanRole.includes("admin");
 
-  useEffect(() => {
-    // Only admins can view this page
-    if (user && !isAdmin) {
-      router.push("/");
-    } else if (user) {
-      if (isSuperAdmin) {
-        fetchOrgs();
-      }
-      const userOrgId = user.organization_id;
-      // If target org hasn't been set yet, use user's real organization UUID
-      if (!targetOrg && userOrgId) {
-        setTargetOrg(userOrgId);
-      }
-      
-      const orgToFetch = targetOrg || userOrgId;
-      if (orgToFetch) {
-        fetchInvites(orgToFetch);
-      } else {
-        setLoading(false);
-      }
-    }
-  }, [user, targetOrg, isSuperAdmin, isAdmin, router]);
-
   const fetchOrgs = async () => {
     try {
       const res = await fetchApi<any>("/v1/admin/orgs");
@@ -63,7 +40,6 @@ export default function TeamPage() {
 
   const fetchInvites = async (orgId: string) => {
     if (!orgId) return;
-    setLoading(true);
     try {
       const res = await fetchApi<any>(`/v1/orgs/${orgId}/invitations`);
       if (res) {
@@ -75,6 +51,36 @@ export default function TeamPage() {
       setLoading(false);
     }
   };
+
+  useEffect(() => {
+    // Only admins can view this page
+    if (user && !isAdmin) {
+      router.push("/");
+    } else if (user) {
+      const orgToFetch = targetOrg || user.organization_id;
+      const init = async () => {
+        if (isSuperAdmin) {
+          try {
+            const res = await fetchApi<any>("/v1/admin/orgs");
+            if (res && res.data) setOrgs(res.data);
+          } catch (e) {
+            console.error("Failed to fetch orgs:", e);
+          }
+        }
+        if (orgToFetch) {
+          try {
+            const res = await fetchApi<any>(`/v1/orgs/${orgToFetch}/invitations`);
+            if (res) setInvites(res.data || []);
+          } catch (e) {
+            console.error(e);
+          } finally {
+            setLoading(false);
+          }
+        }
+      };
+      void init();
+    }
+  }, [user, targetOrg, isSuperAdmin, isAdmin, router]);
 
   const handleInvite = async (e: React.FormEvent) => {
     e.preventDefault();

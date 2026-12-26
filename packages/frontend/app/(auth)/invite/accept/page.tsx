@@ -14,14 +14,12 @@ function InviteAcceptanceContent() {
   const token = searchParams.get("token");
   const login = useAppStore((s) => s.login);
 
-  const [status, setStatus] = useState<"loading" | "valid" | "expired" | "accepted" | "error" | "wrong_account" | "success">("loading");
+  const [status, setStatus] = useState<"loading" | "valid" | "expired" | "accepted" | "error" | "wrong_account" | "success">(() => (token ? "loading" : "error"));
   const [inviteDetails, setInviteDetails] = useState<{ email: string; role: string; organization_name: string } | null>(null);
-  const [errorMessage, setErrorMessage] = useState("");
+  const [errorMessage, setErrorMessage] = useState(() => (token ? "" : "No invitation token provided."));
 
   useEffect(() => {
     if (!token) {
-      setStatus("error");
-      setErrorMessage("No invitation token provided.");
       return;
     }
 
