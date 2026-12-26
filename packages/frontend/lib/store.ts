@@ -209,15 +209,25 @@ export const useAppStore = create<AppState>()(
         if (!orgId || orgId === "org-1") return;
         try {
           const { fetchApi } = await import("@/lib/api-client");
-          const json = await fetchApi<{ success?: boolean; data?: any }>(`/v1/orgs/${orgId}/settings`);
+          const json = await fetchApi<{
+            success?: boolean;
+            data?: {
+              security_policy?: {
+                require_exception_approval?: boolean;
+                auto_suppress_non_prod?: boolean;
+              };
+              enabled_cloud_providers?: ProviderId[];
+            };
+          }>(`/v1/orgs/${orgId}/settings`);
           if (json && json.success && json.data) {
+            const data = json.data;
             set((s) => ({
               org: {
                 ...s.org,
-                requireExceptionApproval: json.data.security_policy?.require_exception_approval ?? s.org.requireExceptionApproval,
-                autoSuppressNonProd: json.data.security_policy?.auto_suppress_non_prod ?? s.org.autoSuppressNonProd,
+                requireExceptionApproval: data.security_policy?.require_exception_approval ?? s.org.requireExceptionApproval,
+                autoSuppressNonProd: data.security_policy?.auto_suppress_non_prod ?? s.org.autoSuppressNonProd,
               },
-              connectedClouds: json.data.enabled_cloud_providers || ["aws"],
+              connectedClouds: data.enabled_cloud_providers || ["aws"],
             }));
           }
         } catch (e) {

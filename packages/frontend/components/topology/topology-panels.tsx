@@ -155,9 +155,32 @@ export function ConnectedCloudsSidebar({
 }) {
   const available = (Object.keys(PROVIDER_META) as ProviderId[]).filter((p) => !connected.includes(p));
 
-  const { data: cloudAccountsRes, isLoading: accountsLoading, isError: accountsError } = useQuery<any>({ queryKey: ['cloud-accounts'], queryFn: () => fetchApi('/v1/cloud-accounts') });
-  const { data: findingsRes } = useQuery<any>({ queryKey: ['findings'], queryFn: () => fetchApi('/v1/findings') });
-  const { data: topologyRes } = useQuery<any>({ queryKey: ['topology'], queryFn: () => fetchApi('/v1/topology') });
+  interface TopologyCloudAccount {
+    id?: string;
+    provider?: string;
+    [key: string]: unknown;
+  }
+
+  interface TopologyFinding {
+    id?: string;
+    title?: string;
+    severity: "critical" | "high" | "medium" | "low";
+    cloud_provider?: string;
+    resource_id?: string;
+    [key: string]: unknown;
+  }
+
+  interface TopologyNode {
+    id?: string;
+    provider?: ProviderId;
+    label?: string;
+    type?: string;
+    [key: string]: unknown;
+  }
+
+  const { data: cloudAccountsRes, isLoading: accountsLoading, isError: accountsError } = useQuery<{ data?: TopologyCloudAccount[] }>({ queryKey: ['cloud-accounts'], queryFn: () => fetchApi('/v1/cloud-accounts') });
+  const { data: findingsRes } = useQuery<{ findings?: TopologyFinding[] }>({ queryKey: ['findings'], queryFn: () => fetchApi('/v1/findings') });
+  const { data: topologyRes } = useQuery<{ nodes?: TopologyNode[] }>({ queryKey: ['topology'], queryFn: () => fetchApi('/v1/topology') });
   
   const liveAccounts = cloudAccountsRes?.data || [];
   const liveFindings = findingsRes?.findings || [];
@@ -166,11 +189,11 @@ export function ConnectedCloudsSidebar({
   const totalAssets = liveNodes.length;
 
   const healthFor = (p: ProviderId) => {
-    const pFindings = liveFindings.filter((f: any) => f.cloud_provider?.toLowerCase() === p);
-    if (!pFindings.length && !liveAccounts.find((a: any) => a.provider?.toLowerCase() === p)) return 0;
+    const pFindings = liveFindings.filter((f) => f.cloud_provider?.toLowerCase() === p);
+    if (!pFindings.length && !liveAccounts.find((a) => a.provider?.toLowerCase() === p)) return 0;
     if (!pFindings.length) return 100;
     
-    const score = 100 - pFindings.reduce((acc: number, f: any) => {
+    const score = 100 - pFindings.reduce((acc: number, f) => {
         return acc + (f.severity?.toLowerCase() === 'critical' ? 5 : f.severity?.toLowerCase() === 'high' ? 2 : 1);
     }, 0);
     return Math.max(0, Math.min(100, score));
@@ -198,9 +221,9 @@ export function ConnectedCloudsSidebar({
         ) : (
           connected.map((p) => {
           const meta = PROVIDER_META[p];
-          const providerNodes = liveNodes.filter((n: any) => n.provider === p);
-          const providerFindings = liveFindings.filter((f: any) => f.cloud_provider?.toLowerCase() === p);
-          const critical = providerFindings.filter((f: any) => f.severity?.toLowerCase() === 'critical').length;
+          const providerNodes = liveNodes.filter((n) => n.provider === p);
+          const providerFindings = liveFindings.filter((f) => f.cloud_provider?.toLowerCase() === p);
+          const critical = providerFindings.filter((f) => f.severity?.toLowerCase() === 'critical').length;
           
           return (
             <motion.div
@@ -300,14 +323,14 @@ export function ConnectedCloudsSidebar({
 }
 export function BottomPanel({ region = "all", risk = "all" }: { region?: string; risk?: string }) {
   const [activeTab, setActiveTab] = useState("discoveries");
-  const { data: findingsRes } = useQuery<any>({ queryKey: ['findings'], queryFn: () => fetchApi('/v1/findings') });
-  const { data: topologyRes } = useQuery<any>({ queryKey: ['topology'], queryFn: () => fetchApi('/v1/topology') });
+  const { data: findingsRes } = useQuery<{ findings?: Array<{ id?: string; title?: string; severity: "critical" | "high" | "medium" | "low"; resource_id?: string }> }>({ queryKey: ['findings'], queryFn: () => fetchApi('/v1/findings') });
+  const { data: topologyRes } = useQuery<{ nodes?: Array<{ id?: string; provider?: ProviderId; label?: string; type?: string }> }>({ queryKey: ['topology'], queryFn: () => fetchApi('/v1/topology') });
   
   const liveFindings = findingsRes?.findings || [];
   const liveNodes = topologyRes?.nodes || [];
   
   const recentNodes = liveNodes.slice(0, 5);
-  const recentFindings = liveFindings.filter((f: any) => risk === 'all' || f.severity?.toLowerCase() === risk.toLowerCase()).slice(0, 5);
+  const recentFindings = liveFindings.filter((f) => risk === 'all' || f.severity?.toLowerCase() === risk.toLowerCase()).slice(0, 5);
 
   return (
     <div className="absolute bottom-4 left-4 right-4 z-10 mx-auto max-w-5xl">
@@ -348,7 +371,7 @@ export function BottomPanel({ region = "all", risk = "all" }: { region?: string;
               {recentNodes.length === 0 ? (
                 <div className="col-span-3 p-4 text-center text-sm text-muted-foreground">No recent assets.</div>
               ) : (
-                recentNodes.map((item: any, i: number) => (
+                recentNodes.map((item, i: number) => (
                   <div key={item.id || i} className="flex items-center justify-between rounded-lg border border-border/50 bg-background/50 p-2.5">
                     <div className="flex items-center gap-2 min-w-0">
                       <ProviderMark provider={item.provider || "aws"} size={20} />
@@ -368,7 +391,7 @@ export function BottomPanel({ region = "all", risk = "all" }: { region?: string;
               {recentFindings.length === 0 ? (
                 <div className="col-span-2 p-4 text-center text-sm text-muted-foreground">No recent findings.</div>
               ) : (
-                recentFindings.map((item: any, i: number) => (
+                recentFindings.map((item, i: number) => (
                   <div key={item.id || i} className="flex items-center justify-between rounded-lg border border-border/50 bg-background/50 p-2.5">
                     <div className="flex items-center gap-2 min-w-0">
                       <SeverityBadge severity={item.severity} />

@@ -70,7 +70,7 @@ export async function fetchApi<T>(
   const url = `${baseUrl}/api${endpoint}`;
 
   // Use a JWT token if it exists in local storage
-  let token = typeof window !== "undefined" ? localStorage.getItem("aegivion_token") : null;
+  const token = typeof window !== "undefined" ? localStorage.getItem("aegivion_token") : null;
 
   const headers = new Headers(options.headers);
   headers.set("Content-Type", "application/json");
@@ -203,8 +203,16 @@ export interface RemediationPlanAction {
   id: string;
   action_type: string;
   status: string;
-  parameters: Record<string, any>;
+  parameters: Record<string, unknown>;
   aws_request_id?: string;
+}
+
+export interface RemediationActionResponse {
+  success?: boolean;
+  status?: string;
+  message?: string;
+  data?: RemediationPlanItem;
+  [key: string]: unknown;
 }
 
 export interface RemediationPlanItem {
@@ -223,26 +231,26 @@ export async function getRemediationPlans(): Promise<{ success: boolean; data: R
   return fetchApi("/v1/remediation/plans");
 }
 
-export async function approveRemediationPlan(planId: string): Promise<any> {
+export async function approveRemediationPlan(planId: string): Promise<RemediationActionResponse> {
   return fetchApi(`/v1/remediation/plans/${planId}/approve`, {
     method: "POST",
   });
 }
 
-export async function rejectRemediationPlan(planId: string, reason = "Rejected by operator"): Promise<any> {
+export async function rejectRemediationPlan(planId: string, reason = "Rejected by operator"): Promise<RemediationActionResponse> {
   return fetchApi(`/v1/remediation/plans/${planId}/reject`, {
     method: "POST",
     body: JSON.stringify({ reason }),
   });
 }
 
-export async function executeRemediationPlan(planId: string): Promise<any> {
+export async function executeRemediationPlan(planId: string): Promise<RemediationActionResponse> {
   return fetchApi(`/v1/remediation/plans/${planId}/execute`, {
     method: "POST",
   });
 }
 
-export async function rollbackRemediationPlan(planId: string, reason = "Rolled back by operator"): Promise<any> {
+export async function rollbackRemediationPlan(planId: string, reason = "Rolled back by operator"): Promise<RemediationActionResponse> {
   return fetchApi(`/v1/remediation/plans/${planId}/rollback`, {
     method: "POST",
     body: JSON.stringify({ reason }),

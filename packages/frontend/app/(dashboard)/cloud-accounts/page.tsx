@@ -106,25 +106,66 @@ export default function CloudAccountsPage() {
 
   const externalId = awsSetupData?.external_id || "";
 
-  const { data: accountsData, isLoading, isError: accountsError } = useQuery<{ success: boolean; data: Record<string, unknown>[] }>({
+  interface RawCloudAccount {
+    id?: string;
+    name?: string;
+    account_name?: string;
+    provider?: string;
+    account_id?: string;
+    provider_account_id?: string;
+    connection_status?: string;
+    status?: string;
+    default_region?: string;
+    last_synced_at?: string;
+    last_sync_at?: string;
+    last_scan?: string;
+    last_scan_at?: string;
+    last_success_at?: string;
+    last_error?: string | null;
+    [key: string]: unknown;
+  }
+
+  interface RawAsset {
+    id?: string;
+    account_id?: string;
+    resource_id?: string;
+    [key: string]: unknown;
+  }
+
+  interface RawFinding {
+    id?: string;
+    cloud_account_id?: string;
+    resource_id?: string;
+    severity?: string;
+    status?: string;
+    [key: string]: unknown;
+  }
+
+  interface CloudAccountsResponse {
+    success?: boolean;
+    data?: RawCloudAccount[];
+    accounts?: RawCloudAccount[];
+  }
+
+  const { data: accountsData, isLoading, isError: accountsError } = useQuery<CloudAccountsResponse>({
     queryKey: ["cloud_accounts"],
     queryFn: () => fetchApi("/v1/cloud-accounts"),
   });
 
-  const { data: assetsData } = useQuery<{ assets: any[] }>({
+  const { data: assetsData } = useQuery<{ assets: RawAsset[] }>({
     queryKey: ["assets"],
     queryFn: () => fetchApi("/v1/assets"),
   });
 
-  const { data: findingsData } = useQuery<{ findings: any[] }>({
+  const { data: findingsData } = useQuery<{ findings: RawFinding[] }>({
     queryKey: ["findings"],
     queryFn: () => fetchApi("/v1/findings"),
   });
 
-  const rawAccountsList = Array.isArray(accountsData?.data)
+  const rawAccountsList: RawCloudAccount[] = Array.isArray(accountsData?.data)
     ? accountsData.data
-    : Array.isArray((accountsData as any)?.accounts)
-      ? (accountsData as any).accounts
+    : Array.isArray(accountsData?.accounts)
+      ? accountsData.accounts
       : [];
 
   const allAssets = assetsData?.assets || [];
@@ -135,20 +176,20 @@ export default function CloudAccountsPage() {
     lastError?: string | null;
   };
 
-  const mappedAccounts: CloudAccountCard[] = rawAccountsList.map((acc: any) => {
+  const mappedAccounts: CloudAccountCard[] = rawAccountsList.map((acc) => {
     const accAssets = allAssets.filter(
-      (a: any) => Boolean(a.account_id) && String(a.account_id) === String(acc.id)
+      (a) => Boolean(a.account_id) && String(a.account_id) === String(acc.id)
     );
     const accAssetResourceIds = new Set(
-      accAssets.map((a: any) => String(a.resource_id || "")).filter(Boolean)
+      accAssets.map((a) => String(a.resource_id || "")).filter(Boolean)
     );
     const accFindings = allFindings.filter(
-      (f: any) =>
+      (f) =>
         (f.cloud_account_id && String(f.cloud_account_id) === String(acc.id)) ||
         (!f.cloud_account_id && f.resource_id && accAssetResourceIds.has(String(f.resource_id)))
     );
     const critCount = accFindings.filter(
-      (f: any) => String(f.severity || "").toLowerCase() === "critical" && String(f.status || "").toLowerCase() === "open"
+      (f) => String(f.severity || "").toLowerCase() === "critical" && String(f.status || "").toLowerCase() === "open"
     ).length;
 
     const rawStatus = String(acc.connection_status || acc.status || "connected").toLowerCase();
@@ -215,9 +256,20 @@ export default function CloudAccountsPage() {
   const critical = accounts.reduce((s, a) => s + a.critical, 0);
   const avgHealth = total > 0 ? Math.round(accounts.reduce((s, a) => s + a.healthScore, 0) / total) : 0;
 
+  interface ConnectAccountResponse {
+    status?: string;
+    message?: string;
+    detail?: string;
+    last_error_code?: string;
+    last_error?: string;
+    provider_account_id?: string;
+    assets_discovered?: number;
+    [key: string]: unknown;
+  }
+
   const connectMutation = useMutation({
-    mutationFn: async () => {
-      const payload: Record<string, any> = {
+    mutationFn: async (): Promise<ConnectAccountResponse> => {
+      const payload: Record<string, unknown> = {
         name: `My ${selectedProvider.toUpperCase()}`,
         provider: selectedProvider,
         default_region: selectedProvider === "aws" ? "us-east-1" : selectedProvider === "azure" ? "eastus" : "us-central1",
@@ -233,7 +285,7 @@ export default function CloudAccountsPage() {
         }
       }
 
-      return fetchApi("/v1/cloud-accounts", {
+      return fetchApi<ConnectAccountResponse>("/v1/cloud-accounts", {
         method: "POST",
         body: JSON.stringify(payload),
       });
@@ -242,7 +294,7 @@ export default function CloudAccountsPage() {
       setConnectError(null);
       setScanFeedback(null);
     },
-    onSuccess: (res: any) => {
+    onSuccess: (res: ConnectAccountResponse) => {
       invalidateAllCloudQueries(queryClient);
       queryClient.invalidateQueries({ queryKey: ["aws_setup_context"] });
       if (res?.status === "FAILED") {
@@ -253,7 +305,7 @@ export default function CloudAccountsPage() {
           "INVALID_ROLE_ARN",
           "INVALID_CREDENTIALS",
           "STS_ERROR",
-        ].includes(res?.last_error_code);
+        ].includes(String(res?.last_error_code || ""));
         setConnectError(
           isStsFailure
             ? (res?.last_error || "AWS STS verification failed.")
