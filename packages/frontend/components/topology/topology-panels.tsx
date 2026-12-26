@@ -1,8 +1,8 @@
-﻿"use client";
+"use client";
 
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { fetchApi } from "@/lib/api-client";
+import { fetchApi, getApiBaseUrl } from "@/lib/api-client";
 import Link from "next/link";
 import { motion } from "framer-motion";
 import {
@@ -29,15 +29,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { PROVIDER_META, CLOUD_ACCOUNTS } from "@/lib/data/providers";
-import { TOPOLOGY_PROVIDERS } from "@/lib/data/topology";
-import {
-  RECENT_DISCOVERIES,
-  RECENT_TOPOLOGY_FINDINGS,
-  TOPOLOGY_CHANGES,
-  ASSET_TIMELINE,
-} from "@/lib/data/topology-activity";
-import { FINDINGS } from "@/lib/data/findings";
+import { PROVIDER_META } from "@/lib/data/providers";
 import { SeverityBadge } from "@/components/shared/severity";
 import { ProviderMark } from "@/components/shared/provider-mark";
 import { ChartTooltip } from "@/components/shared/chart-tooltip";
@@ -70,20 +62,22 @@ export function TopologyToolbar({
   onRefresh: () => void;
   lastScan: string;
 }) {
-  const exportCsv = () => {
-    const rows = [
-      "id,title,service,provider,severity,confidence,detectedAt",
-      ...FINDINGS.map((f) =>
-        [f.id, `"${f.title}"`, f.service, f.provider, f.severity, f.confidence, f.detectedAt].join(",")
-      ),
-    ].join("\n");
-    const blob = new Blob([rows], { type: "text/csv" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = "aegivion-topology-export.csv";
-    a.click();
-    URL.revokeObjectURL(url);
+  const exportCsv = async () => {
+    try {
+      const baseUrl = getApiBaseUrl();
+      const token = typeof window !== 'undefined' ? localStorage.getItem('aegivion_token') : null;
+      const res = await fetch(baseUrl + '/api/v1/reports/export?format=csv', {
+        headers: token ? { Authorization: 'Bearer ' + token } : {},
+      });
+      if (!res.ok) return;
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'aegivion-findings-export.csv';
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch {}
   };
 
   return (
@@ -161,7 +155,7 @@ export function ConnectedCloudsSidebar({
 }) {
   const available = (Object.keys(PROVIDER_META) as ProviderId[]).filter((p) => !connected.includes(p));
 
-  const { data: cloudAccountsRes } = useQuery<any>({ queryKey: ['cloud-accounts'], queryFn: () => fetchApi('/v1/cloud-accounts') });
+  const { data: cloudAccountsRes, isLoading: accountsLoading, isError: accountsError } = useQuery<any>({ queryKey: ['cloud-accounts'], queryFn: () => fetchApi('/v1/cloud-accounts') });
   const { data: findingsRes } = useQuery<any>({ queryKey: ['findings'], queryFn: () => fetchApi('/v1/findings') });
   const { data: topologyRes } = useQuery<any>({ queryKey: ['topology'], queryFn: () => fetchApi('/v1/topology') });
   
@@ -195,7 +189,14 @@ export function ConnectedCloudsSidebar({
       </div>
 
       <div className="space-y-2.5">
-        {connected.map((p) => {
+        {accountsLoading ? (
+          <div className="p-3 text-center text-xs text-muted-foreground">Loading connected clouds...</div>
+        ) : accountsError ? (
+          <div className="p-3 text-center text-xs text-destructive">Failed to load connected clouds.</div>
+        ) : connected.length === 0 && liveAccounts.length === 0 ? (
+          <div className="p-3 text-center text-xs text-muted-foreground">No cloud accounts connected.</div>
+        ) : (
+          connected.map((p) => {
           const meta = PROVIDER_META[p];
           const providerNodes = liveNodes.filter((n: any) => n.provider === p);
           const providerFindings = liveFindings.filter((f: any) => f.cloud_provider?.toLowerCase() === p);
@@ -265,7 +266,8 @@ export function ConnectedCloudsSidebar({
               </div>
             </motion.div>
           );
-        })}
+          })
+        )}
       </div>
 
       {available.length > 0 && (

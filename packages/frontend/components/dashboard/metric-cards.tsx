@@ -4,10 +4,52 @@ import { useMemo } from "react";
 import { motion } from "framer-motion";
 import { Boxes, Crosshair, ShieldCheck, FileText, Globe2 } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
-import { COMMAND_STATS } from "@/lib/data/dashboard";
 import { CountUp } from "@/components/shared/count-up";
 import { fetchApi } from "@/lib/api-client";
 import { cn } from "@/lib/utils";
+
+const CARD_DEFS = [
+  {
+    id: "assets",
+    label: "Cloud Assets",
+    icon: "cube" as const,
+    format: "number",
+    subtitle: "Active inventory",
+    subtitleTint: "text-muted-foreground",
+    tint: "bg-brand-blue/10 text-brand-blue",
+    glow: "from-brand-blue/15",
+  },
+  {
+    id: "critical",
+    label: "Critical Findings",
+    icon: "crosshair" as const,
+    format: "number",
+    subtitle: "Immediate attention",
+    subtitleTint: "text-destructive",
+    tint: "bg-destructive/10 text-destructive",
+    glow: "from-destructive/15",
+  },
+  {
+    id: "compliance",
+    label: "Compliance Score",
+    icon: "shield-check" as const,
+    format: "percent",
+    subtitle: "Controls evaluated",
+    subtitleTint: "text-muted-foreground",
+    tint: "bg-success/10 text-success",
+    glow: "from-success/15",
+  },
+  {
+    id: "surface",
+    label: "Risk Exposure",
+    icon: "globe" as const,
+    format: "—",
+    subtitle: "Overall posture",
+    subtitleTint: "text-muted-foreground",
+    tint: "bg-brand-blue/10 text-brand-blue",
+    glow: "from-brand-blue/15",
+  },
+] as const;
 
 const ICONS = {
   cube: Boxes,
@@ -18,39 +60,47 @@ const ICONS = {
 } as const;
 
 export function MetricCards() {
-  const { data: riskData } = useQuery({
+  const { data: riskData, isLoading: riskLoading, isError: riskError } = useQuery({
     queryKey: ["risk-intelligence"],
     queryFn: () => fetchApi<any>("/v1/risk/intelligence"),
   });
 
-  const { data: complianceData } = useQuery({
+  const { data: complianceData, isLoading: compLoading, isError: compError } = useQuery({
     queryKey: ["compliance-summary"],
     queryFn: () => fetchApi<any>("/v1/compliance/summary"),
   });
 
   const dynamicStats = useMemo(() => {
-    return COMMAND_STATS.map((m) => {
-      let value = m.value;
-      let subtitle = m.subtitle;
-      let format = m.format as string;
-      let subtitleTint = m.subtitleTint;
-      let tint = m.tint;
-      let glow = m.glow;
+    return CARD_DEFS.map((m) => {
+      let value: number | null = null;
+      let subtitle: string = m.subtitle;
+      let format: string = m.format;
+      let subtitleTint: string = m.subtitleTint;
+      let tint: string = m.tint;
+      let glow: string = m.glow;
+      const loading = m.id === "compliance" ? compLoading : riskLoading;
+      const errored = m.id === "compliance" ? compError : riskError;
 
-      if (m.id === "assets" && riskData) {
-        value = riskData.asset_count ?? value;
+      if (errored) {
+        format = "Unavailable";
+        subtitle = "Failed to load";
+        subtitleTint = "text-destructive";
+      } else if (loading) {
+        format = "Loading...";
+        subtitle = "Fetching telemetry";
+      } else if (m.id === "assets" && riskData) {
+        value = riskData.asset_count ?? 0;
       } else if (m.id === "critical" && riskData) {
-        value = riskData.critical_count ?? value;
+        value = riskData.critical_count ?? 0;
       } else if (m.id === "compliance" && complianceData) {
-        value = complianceData.overall?.pass_rate ?? value;
+        value = complianceData.overall?.pass_rate ?? 0;
         const passed = complianceData.overall?.passed ?? 0;
         const total = complianceData.overall?.total_controls ?? 0;
         subtitle = `${passed}/${total} Compliant`;
       } else if (m.id === "surface" && riskData) {
         const level = riskData.overall_risk?.level?.toLowerCase() ?? "low";
         format = level;
-        
-        // Dynamically update the color based on the risk level
+
         if (level === "critical") {
           subtitleTint = "text-destructive";
           tint = "bg-destructive/10 text-destructive";
@@ -72,7 +122,7 @@ export function MetricCards() {
 
       return { ...m, value, subtitle, format, subtitleTint, tint, glow };
     });
-  }, [riskData, complianceData]);
+  }, [riskData, complianceData, riskLoading, compLoading, riskError, compError]);
 
   return (
     <div className="grid grid-cols-2 gap-3 md:grid-cols-4">

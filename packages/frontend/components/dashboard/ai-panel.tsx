@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { Bot, Send, Sparkles, ArrowUpRight } from "lucide-react";
-import { answer, getSuggestions, type AiResponse } from "@/lib/data/ai";
+import { getSuggestions, type AiResponse } from "@/lib/data/ai";
 import { useAppStore } from "@/lib/store";
 import { cn } from "@/lib/utils";
 

@@ -16,8 +16,7 @@ import {
   AudioLines,
 } from "lucide-react";
 import { fetchApi } from "@/lib/api-client";
-import { AI_INSIGHT, LIVE_THREATS } from "@/lib/data/dashboard";
-import { answer, getSuggestions, type AiResponse } from "@/lib/data/ai";
+import { getSuggestions, type AiResponse } from "@/lib/data/ai";
 import { cn } from "@/lib/utils";
 
 /* ------------------------------------------------------------------ */
@@ -25,22 +24,37 @@ import { cn } from "@/lib/utils";
 /* ------------------------------------------------------------------ */
 
 export function AiSecurityInsights({ className }: { className?: string }) {
+  const { data, isLoading, isError } = useQuery({
+    queryKey: ["ai-brief"],
+    queryFn: () => fetchApi<any>("/v1/brief/"),
+  });
+
+  const summary = data?.executive_summary || data?.summary || data?.headline;
+  const riskScore = typeof data?.risk_score === "number" ? data.risk_score : null;
+  const totalBars = 6;
+  const riskBars = riskScore !== null ? Math.max(1, Math.min(totalBars, Math.round((riskScore / 100) * totalBars))) : 0;
+
   return (
     <div className={cn("flex flex-col rounded-2xl border border-border bg-card p-4 shadow-soft", className)}>
       <div className="flex items-start justify-between">
         <div>
           <h3 className="text-sm font-bold tracking-tight">AI SECURITY INSIGHTS</h3>
-          <p className="text-xs text-muted-foreground">Powered by Aegivion AI</p>
+          <p className="text-xs text-muted-foreground">AI-generated summary (verify against findings)</p>
         </div>
         <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-brand-gradient">
           <BrainCircuit className="h-4 w-4 text-white" />
         </span>
       </div>
 
-      <p className="mt-3 flex-1 text-[12.5px] leading-relaxed text-foreground/85">
-        {AI_INSIGHT.messageBefore}
-        <span className="font-semibold text-destructive">{AI_INSIGHT.messageHighlight}</span>
-      </p>
+      {isLoading ? (
+        <p className="mt-3 flex-1 text-[12.5px] text-muted-foreground">Loading AI insights...</p>
+      ) : isError ? (
+        <p className="mt-3 flex-1 text-[12.5px] text-destructive">Failed to load AI insights.</p>
+      ) : !summary ? (
+        <p className="mt-3 flex-1 text-[12.5px] text-muted-foreground">No AI insights available yet.</p>
+      ) : (
+        <p className="mt-3 flex-1 text-[12.5px] leading-relaxed text-foreground/85">{summary}</p>
+      )}
 
       <div className="mt-3">
         <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
@@ -48,18 +62,20 @@ export function AiSecurityInsights({ className }: { className?: string }) {
         </div>
         <div className="flex items-center gap-2.5">
           <div className="flex items-end gap-[3px]">
-            {Array.from({ length: AI_INSIGHT.totalBars }).map((_, i) => (
+            {Array.from({ length: totalBars }).map((_, i) => (
               <span
                 key={i}
                 className={cn(
                   "w-2 rounded-full",
-                  i < AI_INSIGHT.riskBars ? "bg-destructive" : "bg-muted"
+                  i < riskBars ? "bg-destructive" : "bg-muted"
                 )}
                 style={{ height: 12 + ((i % 3) + 1) * 4 }}
               />
             ))}
           </div>
-          <span className="text-[13px] font-bold text-destructive">{AI_INSIGHT.riskLevel}</span>
+          <span className="text-[13px] font-bold text-destructive">
+            {data?.risk_level || (riskScore !== null ? `${riskScore}/100` : "—")}
+          </span>
         </div>
       </div>
 
@@ -175,25 +191,41 @@ export function AskAegivionAI({ className }: { className?: string }) {
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const nextIdRef = useRef(1);
 
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
   }, [messages]);
 
-  const send = (text: string) => {
+      const send = async (text: string) => {
     const trimmed = text.trim();
     if (!trimmed || busy) return;
     setInput("");
     setBusy(true);
-    setMessages((m) => [...m, { id: `u-${Date.now()}`, role: "user", text: trimmed }]);
-    setTimeout(() => {
-      setMessages((m) => [...m, { id: `a-${Date.now()}`, role: "ai", text: "", thinking: true }]);
-      setTimeout(() => {
-        const res = answer(trimmed);
-        setMessages((m) => m.map((msg) => (msg.thinking ? { ...msg, thinking: false, response: res, text: "" } : msg)));
-        setBusy(false);
-      }, 700);
-    }, 250);
+    const thinkingId = `a-${nextIdRef.current++}`;
+    const userId = `u-${nextIdRef.current++}`;
+    setMessages((m) => [
+      ...m,
+      { id: userId, role: "user", text: trimmed },
+      { id: thinkingId, role: "ai", text: "", thinking: true },
+    ]);
+    try {
+      const data = await fetchApi<{ response?: string; answer?: string; message?: string }>("/v1/ai/chat", {
+        method: "POST",
+        body: JSON.stringify({ message: trimmed }),
+      });
+      const reply = data?.response || data?.answer || data?.message || "Analysis complete.";
+      setMessages((m) =>
+        m.map((msg) => (msg.id === thinkingId ? { ...msg, thinking: false, text: reply } : msg))
+      );
+    } catch (err: any) {
+      const errMsg = err?.message || "Unable to reach Aegivion AI right now. Please try again.";
+      setMessages((m) =>
+        m.map((msg) => (msg.id === thinkingId ? { ...msg, thinking: false, text: errMsg } : msg))
+      );
+    } finally {
+      setBusy(false);
+    }
   };
 
   return (

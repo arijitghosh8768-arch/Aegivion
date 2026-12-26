@@ -3,7 +3,6 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import type { NotificationItem, ProviderId } from "@/lib/types";
-import { INITIAL_NOTIFICATIONS } from "@/lib/data/notifications";
 
 /* Resolved once persisted session state has been rehydrated from localStorage.
    The auth gate must wait for this, otherwise a refresh redirects to /login
@@ -69,17 +68,17 @@ export interface AppearancePrefs {
 }
 
 export const DEFAULT_PROFILE: AppUser = {
-  name: "Admin User",
-  email: "admin@acme.com",
-  role: "Super Admin",
-  company: "Acme Corp",
-  username: "admin",
+  name: "Unknown user",
+  email: "Email unavailable",
+  role: "Member",
+  company: "",
+  username: "",
   avatar: "",
-  phone: "+1 (555) 010-2030",
-  jobRole: "Security Architect",
-  department: "Platform Security",
-  country: "United States",
-  timezone: "America/New_York",
+  phone: "",
+  jobRole: "",
+  department: "",
+  country: "",
+  timezone: "UTC",
   language: "English (US)",
 };
 
@@ -183,7 +182,7 @@ export const useAppStore = create<AppState>()(
       toggleSidebar: () => set({ sidebarCollapsed: !get().sidebarCollapsed }),
       commandOpen: false,
       setCommandOpen: (commandOpen) => set({ commandOpen }),
-      notifications: INITIAL_NOTIFICATIONS,
+      notifications: [],
       pushNotification: (n) => {
         const notifications = [n, ...get().notifications].slice(0, 40);
         set({ notifications, unreadCount: notifications.filter((x) => !x.read).length });
@@ -197,7 +196,7 @@ export const useAppStore = create<AppState>()(
         set({ notifications, unreadCount: notifications.filter((x) => !x.read).length });
       },
       hydrated: false,
-      unreadCount: INITIAL_NOTIFICATIONS.filter((n) => !n.read).length,
+      unreadCount: 0,
       connectedClouds: ["aws", "azure", "gcp"],
       connectCloud: (p) =>
         set((s) => (s.connectedClouds.includes(p) ? s : { connectedClouds: [...s.connectedClouds, p] })),
