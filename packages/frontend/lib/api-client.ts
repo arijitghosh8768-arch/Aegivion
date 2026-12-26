@@ -5,6 +5,26 @@ export class APIError extends Error {
   }
 }
 
+export function getApiBaseUrl(): string {
+  const configured = process.env.NEXT_PUBLIC_API_URL?.trim();
+  if (configured) {
+    return configured;
+  }
+
+  const appEnv = (process.env.NEXT_PUBLIC_APP_ENV || process.env.VERCEL_ENV || "").toLowerCase();
+  if (appEnv === "staging" || appEnv === "preview") {
+    throw new Error(
+      "Configuration error: NEXT_PUBLIC_API_URL must be explicitly set for staging/preview deployments."
+    );
+  }
+
+  if (process.env.NODE_ENV === "production") {
+    return "https://aegivion.onrender.com";
+  }
+
+  return "http://localhost:8000";
+}
+
 let refreshPromise: Promise<string | null> | null = null;
 
 async function refreshAccessToken(): Promise<string | null> {
@@ -12,7 +32,7 @@ async function refreshAccessToken(): Promise<string | null> {
   const refreshToken = localStorage.getItem("aegivion_refresh_token");
   if (!refreshToken) return null;
 
-  const baseUrl = process.env.NEXT_PUBLIC_API_URL || "https://aegivion.onrender.com";
+  const baseUrl = getApiBaseUrl();
   try {
     const res = await fetch(`${baseUrl}/api/v1/auth/refresh`, {
       method: "POST",
@@ -46,7 +66,7 @@ export async function fetchApi<T>(
   endpoint: string,
   options: RequestInit = {}
 ): Promise<T> {
-  const baseUrl = process.env.NEXT_PUBLIC_API_URL || "https://aegivion.onrender.com";
+  const baseUrl = getApiBaseUrl();
   const url = `${baseUrl}/api${endpoint}`;
 
   // Use a JWT token if it exists in local storage
@@ -93,7 +113,7 @@ export async function fetchApi<T>(
     } catch (e) {
       // JSON parsing failed
     }
-    
+
     // Auto logout on 401 if refresh failed or not attempted
     if (response.status === 401 && typeof window !== "undefined" && !endpoint.includes("/auth/login")) {
       localStorage.removeItem("aegivion_token");
@@ -116,7 +136,7 @@ export async function fetchBlob(
   endpoint: string,
   options: RequestInit = {}
 ): Promise<{ blob: Blob; filename: string | null; contentType: string | null }> {
-  const baseUrl = process.env.NEXT_PUBLIC_API_URL || "https://aegivion.onrender.com";
+  const baseUrl = getApiBaseUrl();
   const url = `${baseUrl}/api${endpoint}`;
 
   const token = typeof window !== "undefined" ? localStorage.getItem("aegivion_token") : null;
